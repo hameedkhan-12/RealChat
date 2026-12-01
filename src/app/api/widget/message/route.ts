@@ -4,10 +4,10 @@ import { handle, readJson, assertSameOrigin, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireWidgetSession } from '@/lib/widget-auth'
 import { MessageBody } from '@/lib/validation'
-import { advanceFlow, type FlowAnswer } from '@/server/flow'
+import { advanceFlow, type FlowAnswer, type FlowStep } from '@/server/flow'
 import { generateGroundedAnswer } from '@/server/ai-answer'
 import { retrieveKnowledge } from '@/server/knowledge-retrieval'
-import { getPusherServer, roomChannel } from '@/lib/pusher-server'
+import { publishMessageCreated } from '@/server/conversation-ownership'
 
 export const POST = handle(async (req: Request): Promise<Response> => {
   assertSameOrigin(req)
@@ -42,37 +42,51 @@ export const POST = handle(async (req: Request): Promise<Response> => {
       if (!room.consentAt) throw new HttpError(403, 'CONSENT_REQUIRED')
       if (!room.customer) throw new HttpError(403, 'NO_CUSTOMER')
 
+      // A missing/empty stepKey is never acceptable; the server owns the step.
+      const stepKey = (input.stepKey ?? '').trim()
+      if (!stepKey) throw new HttpError(400, 'MISSING_STEP_KEY')
+
+      // No active step -> nothing to answer.
+      if (!room.currentStepKey) throw new HttpError(400, 'NO_ACTIVE_STEP')
+
       // Stale submission guard: client stepKey must match server-owned currentStepKey
-      if (room.currentStepKey && input.stepKey !== room.currentStepKey) {
+      if (stepKey !== room.currentStepKey) {
         throw new HttpError(409, 'STALE_SUBMISSION')
       }
 
       const result = await client.$transaction(async (tx) => {
         // Idempotency: if a response already exists for this room+step, return saved state
         const existing = await tx.customerResponses.findUnique({
-          where: { roomId_stepKey: { roomId: room.id, stepKey: input.stepKey } },
+          where: { roomId_stepKey: { roomId: room.id, stepKey } },
           select: { stepKey: true, answered: true },
         })
         if (existing) {
-          const currentStep = await tx.flowStep.findFirst({
-            where: { domainId: room.domainId, key: input.stepKey },
-            select: { key: true, prompt: true, type: true, required: true, options: true },
-          })
+          const currentStep = room.currentStepKey
+            ? await tx.flowStep.findFirst({
+                where: { domainId: room.domainId, key: room.currentStepKey },
+                select: { key: true, prompt: true, type: true, required: true, options: true, mapsTo: true },
+              })
+            : null
+          const stepPayload = currentStep
+            ? {
+                key: currentStep.key,
+                question: currentStep.prompt,
+                type: currentStep.type,
+                required: currentStep.required,
+                options: Array.isArray(currentStep.options)
+                  ? (currentStep.options as { value: string }[]).map((o) => o.value)
+                  : [],
+              }
+            : null
           return {
             kind: 'step' as const,
-            step: currentStep
-              ? {
-                  key: currentStep.key,
-                  question: currentStep.prompt,
-                  type: currentStep.type,
-                  required: currentStep.required,
-                  options: Array.isArray(currentStep.options)
-                    ? (currentStep.options as { value: string }[]).map((o) => o.value)
-                    : null,
-                }
-              : null,
-            savedAnswer: { stepKey: input.stepKey, answer: existing.answered },
+            step: stepPayload,
+            savedAnswer: { stepKey, answer: existing.answered },
             alreadyAnswered: true,
+            botMessageId: null as string | null,
+            answeredStep: null as FlowStep | null,
+            nextStep: null as FlowStep | null,
+            completed: false,
           }
         }
 
@@ -82,17 +96,43 @@ export const POST = handle(async (req: Request): Promise<Response> => {
         const normalizeAnswer = (a: typeof input.answer) =>
           a == null ? null : Array.isArray(a) ? a.join(', ') : String(a)
 
-        if (flowResult.kind === 'step') {
-          const step = flowResult.step
+        // Invalid/missing required answer: do not persist, do not advance.
+        if (!flowResult.answeredStep) {
+          const current = flowResult.nextStep
+          const stepPayload = current
+            ? {
+                key: current.key,
+                question: current.prompt,
+                type: current.type,
+                required: current.required,
+                options: Array.isArray(current.options)
+                  ? (current.options as { value: string }[]).map((o) => (typeof o === 'string' ? o : o.value))
+                  : [],
+              }
+            : null
+          return {
+            kind: 'invalid' as const,
+            step: stepPayload,
+            savedAnswer: null,
+            botMessageId: null as string | null,
+            answeredStep: null as FlowStep | null,
+            nextStep: null as FlowStep | null,
+            completed: false,
+          }
+        }
 
+        const answeredStep = flowResult.answeredStep
+
+        if (!flowResult.completed) {
+          const nextStep = flowResult.nextStep!
           // Upsert answer (idempotent via compound unique constraint roomId_stepKey)
           await tx.customerResponses.upsert({
-            where: { roomId_stepKey: { roomId: room.id, stepKey: input.stepKey! } },
+            where: { roomId_stepKey: { roomId: room.id, stepKey } },
             create: {
               roomId: room.id,
               customerId: room.customer!.id,
-              stepKey: input.stepKey!,
-              question: step.prompt,
+              stepKey,
+              question: answeredStep.prompt,
               answered: normalizeAnswer(input.answer),
             },
             update: {
@@ -100,27 +140,27 @@ export const POST = handle(async (req: Request): Promise<Response> => {
             },
           })
 
-          // Update customer name/email/phone if mapsTo
-          if (step.mapsTo !== 'NONE' && input.answer != null) {
+          // Apply mapsTo from the ANSWERED step, never the next step.
+          if (answeredStep.mapsTo !== 'NONE' && input.answer != null) {
             const val = normalizeAnswer(input.answer) as string
             const updateData: Record<string, string> = {}
-            if (step.mapsTo === 'NAME') updateData.name = val
-            if (step.mapsTo === 'EMAIL') updateData.email = val
-            if (step.mapsTo === 'PHONE') updateData.phone = val
+            if (answeredStep.mapsTo === 'NAME') updateData.name = val
+            if (answeredStep.mapsTo === 'EMAIL') updateData.email = val
+            if (answeredStep.mapsTo === 'PHONE') updateData.phone = val
             await tx.customer.update({ where: { id: room.customer!.id }, data: updateData })
           }
 
           // Advance step
           await tx.chatRoom.update({
             where: { id: room.id },
-            data: { currentStepKey: step.key, lastActivityAt: new Date() },
+            data: { currentStepKey: nextStep.key, lastActivityAt: new Date() },
           })
 
           // Create bot message for next step
           const botMsg = await tx.chatMessage.create({
             data: {
               chatRoomId: room.id,
-              message: step.prompt,
+              message: nextStep.prompt,
               senderType: 'BOT',
               kind: 'FLOW_PROMPT',
             },
@@ -129,24 +169,27 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           return {
             kind: 'step' as const,
             step: {
-              key: step.key,
-              question: step.prompt,
-              type: step.type,
-              required: step.required,
-              options: step.options ? step.options.map((o) => o.value) : undefined,
+              key: nextStep.key,
+              question: nextStep.prompt,
+              type: nextStep.type,
+              required: nextStep.required,
+              options: nextStep.options ? nextStep.options.map((o) => o.value) : [],
             },
-            savedAnswer: { stepKey: input.stepKey, answer: input.answer },
+            savedAnswer: { stepKey, answer: input.answer },
             botMessageId: botMsg.id,
+            answeredStep,
+            nextStep,
+            completed: false,
           }
         } else {
-          // Flow complete: persist final answer, set flowCompletedAt (status stays BOT)
+          // Flow complete: persist final answer, apply mapsTo, set flowCompletedAt.
           await tx.customerResponses.upsert({
-            where: { roomId_stepKey: { roomId: room.id, stepKey: input.stepKey } },
+            where: { roomId_stepKey: { roomId: room.id, stepKey } },
             create: {
               roomId: room.id,
               customerId: room.customer.id,
-              stepKey: input.stepKey,
-              question: '',
+              stepKey,
+              question: answeredStep.prompt,
               answered: normalizeAnswer(input.answer),
             },
             update: {
@@ -154,31 +197,46 @@ export const POST = handle(async (req: Request): Promise<Response> => {
             },
           })
 
+          if (answeredStep.mapsTo !== 'NONE' && input.answer != null) {
+            const val = normalizeAnswer(input.answer) as string
+            const updateData: Record<string, string> = {}
+            if (answeredStep.mapsTo === 'NAME') updateData.name = val
+            if (answeredStep.mapsTo === 'EMAIL') updateData.email = val
+            if (answeredStep.mapsTo === 'PHONE') updateData.phone = val
+            await tx.customer.update({ where: { id: room.customer.id }, data: updateData })
+          }
+
           await tx.chatRoom.update({
             where: { id: room.id },
-            data: { flowCompletedAt: new Date(), lastActivityAt: new Date() },
+            data: { flowCompletedAt: new Date(), currentStepKey: null, lastActivityAt: new Date() },
           })
 
-          return { kind: 'complete' as const, savedAnswer: { stepKey: input.stepKey!, answer: input.answer } }
+          return { kind: 'complete' as const, savedAnswer: { stepKey, answer: input.answer }, botMessageId: null as string | null, answeredStep, nextStep: null as FlowStep | null, completed: true }
         }
       })
 
+      if (result.kind === 'invalid') {
+        return NextResponse.json({
+          ok: true,
+          flowCompleted: false,
+          currentStep: result.step ?? undefined,
+          room: { status: room.status },
+          messages: [],
+        })
+      }
+
       if (result.kind === 'step') {
-        await publishMessageEvent(room.id, result.botMessageId as string)
+        if (result.botMessageId) await publishMessageCreated(room.id, result.botMessageId, room.domainId)
+        const messages = result.botMessageId
+          ? [{ id: result.botMessageId, senderType: 'BOT' as const, kind: 'FLOW_PROMPT', content: result.step?.question ?? '' }]
+          : []
         return NextResponse.json({
           ok: true,
           flowCompleted: false,
           currentStep: result.step ?? undefined,
           savedAnswer: result.savedAnswer,
           room: { status: room.status },
-          messages: [
-            {
-              id: result.botMessageId,
-              senderType: 'BOT',
-              kind: 'FLOW_PROMPT',
-              content: result.step?.question ?? '',
-            },
-          ],
+          messages,
         })
       }
 
@@ -199,15 +257,26 @@ export const POST = handle(async (req: Request): Promise<Response> => {
     }
 
     case 'QUESTION': {
-      if (room.status !== 'BOT') throw new HttpError(403, 'NOT_IN_BOT_MODE')
+      if (room.status === 'CLOSED') throw new HttpError(409, 'ROOM_CLOSED')
       if (!room.consentAt) throw new HttpError(403, 'CONSENT_REQUIRED')
 
-      // Save visitor question
+      // Save visitor question / live-chat message
       const visitorMsg = await client.chatMessage.create({
         data: { chatRoomId: room.id, message: input.content, senderType: 'VISITOR' },
       })
       await client.chatRoom.update({ where: { id: room.id }, data: { lastActivityAt: new Date() } })
-      await publishMessageEvent(room.id, visitorMsg.id)
+      await publishMessageCreated(room.id, visitorMsg.id, room.domainId)
+
+      // When an agent has taken over or been requested, deliver directly without AI reply
+      if (room.status !== 'BOT') {
+        return NextResponse.json({
+          ok: true,
+          room: { status: room.status },
+          messages: [{ id: visitorMsg.id, senderType: 'VISITOR', content: input.content }],
+          currentStep: null,
+          flowCompleted: false,
+        })
+      }
 
       // Retrieve active knowledge for this domain, ranked by keyword relevance
       const retrieval = await retrieveKnowledge({
@@ -275,7 +344,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
         throw e
       }
       // Publish only after the AI message has been committed.
-      await publishMessageEvent(room.id, aiMsg!.id)
+      await publishMessageCreated(room.id, aiMsg!.id, room.domainId)
 
       return NextResponse.json({
         ok: true,
@@ -295,28 +364,36 @@ export const POST = handle(async (req: Request): Promise<Response> => {
 
 async function handleFlowStep(
   room: { domainId: string; currentStepKey: string | null; id: string; status: string },
-  result: { kind: string; step?: { key: string; prompt: string } }
+  result: { kind: string; nextStep?: FlowStep | null; step?: any }
 ): Promise<Response> {
-  if (result.kind === 'step' && result.step) {
+  const next = (result as any).nextStep ?? (result as any).step ?? null
+  if (next) {
     await client.chatRoom.update({
       where: { id: room.id },
-      data: { currentStepKey: result.step.key, lastActivityAt: new Date() },
+      data: { currentStepKey: next.key, lastActivityAt: new Date() },
     })
     const botMsg = await client.chatMessage.create({
-      data: { chatRoomId: room.id, message: result.step.prompt, senderType: 'BOT', kind: 'FLOW_PROMPT' },
+      data: { chatRoomId: room.id, message: next.prompt, senderType: 'BOT', kind: 'FLOW_PROMPT' },
     })
-    await publishMessageEvent(room.id, botMsg.id)
+    await publishMessageCreated(room.id, botMsg.id, room.domainId)
+    const stepPayload = {
+      key: next.key,
+      question: next.prompt,
+      type: next.type,
+      required: next.required,
+      options: Array.isArray(next.options) ? next.options.map((o: any) => o.value) : [],
+    }
     return NextResponse.json({
       ok: true,
       room: { status: room.status },
-      messages: [{ id: botMsg.id, senderType: 'BOT', kind: 'FLOW_PROMPT', content: result.step.prompt }],
-      currentStep: result.step,
+      messages: [{ id: botMsg.id, senderType: 'BOT', kind: 'FLOW_PROMPT', content: next.prompt }],
+      currentStep: stepPayload,
       flowCompleted: false,
     })
   }
   await client.chatRoom.update({
     where: { id: room.id },
-    data: { flowCompletedAt: new Date(), lastActivityAt: new Date() },
+    data: { flowCompletedAt: new Date(), currentStepKey: null, lastActivityAt: new Date() },
   })
   return NextResponse.json({
     ok: true,
@@ -327,12 +404,3 @@ async function handleFlowStep(
   })
 }
 
-async function publishMessageEvent(roomId: string, messageId: string) {
-  const pusher = getPusherServer()
-  if (!pusher) return
-  try {
-    await pusher.trigger(roomChannel(roomId), 'message.created', { roomId, messageId })
-  } catch {
-    // Pusher failure must not roll back a committed message
-  }
-}

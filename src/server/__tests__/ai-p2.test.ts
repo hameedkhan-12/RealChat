@@ -33,7 +33,7 @@ describe('aiProvider', () => {
       knowledge: [],
       locale: 'en',
     })
-    expect(result.shouldEscalate).toBe(true)
+    expect(result.canAnswer).toBe(false)
     expect(result.answer).toContain('team member')
     // No question text in logs
     const logText = logCalls.join(' ')
@@ -52,7 +52,7 @@ describe('aiProvider', () => {
         ok: true,
         json: () =>
           Promise.resolve({
-            choices: [{ message: { content: JSON.stringify({ answer: 'We have villas.', shouldEscalate: false }) } }],
+            choices: [{ message: { content: JSON.stringify({ answer: 'We have villas.', canAnswer: true, usedKnowledgeIds: [], abstainReason: null }) } }],
           }),
       }) as any
     )
@@ -63,7 +63,7 @@ describe('aiProvider', () => {
       locale: 'en',
     })
     expect(result.answer).toBe('We have villas.')
-    expect(result.shouldEscalate).toBe(false)
+    expect(result.canAnswer).toBe(true)
   })
 
   it('returns fallback on provider error', async () => {
@@ -79,6 +79,6 @@ describe('aiProvider', () => {
       knowledge: [],
       locale: 'en',
     })
-    expect(result.shouldEscalate).toBe(true)
+    expect(result.canAnswer).toBe(false)
   })
 })

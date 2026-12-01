@@ -5,6 +5,7 @@ import { getUserConversationStats } from '@/actions/dashboard'
 import {
   onGetDomainChatRooms,
   onGetChatMessages,
+  onGetConversationState,
   onGetCustomerAnswers,
 } from '@/actions/conversation'
 import {
@@ -207,5 +208,69 @@ describe('dashboard message and questionnaire access (real PostgreSQL)', () => {
     const res = await onGetCustomerAnswers(customerA.id)
     expect(res?.ok).toBe(false)
     expect((res as any).error).toBe('FORBIDDEN')
+  })
+})
+
+describe('dashboard conversation state reconciliation (real PostgreSQL)', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+  afterEach(async () => { await cleanup() })
+
+  it('returns authoritative status and assigned agent for an authorized room', async () => {
+    const domain = await seedDomain()
+    const { id: userId, clerkId, fullname } = await seedUser({ fullname: 'Agent Smith' })
+    await seedDomainMember({ domainId: domain.id, userId, role: 'AGENT' })
+    const customer = await seedCustomer({ domainId: domain.id })
+    const room = await seedRoom({
+      id: uid(),
+      domainId: domain.id,
+      customerId: customer.id,
+      status: 'LIVE',
+      assignedToUserId: userId,
+    })
+
+    setClerk(clerkId)
+    const res = await onGetConversationState(room.id)
+    expect(res?.ok).toBe(true)
+    const state = (res as any).data
+    expect(state.status).toBe('LIVE')
+    expect(state.assignedToUserId).toBe(userId)
+    expect(state.assignedAgent).toEqual({ id: userId, fullname })
+  })
+
+  it('rejects cross-tenant room state access', async () => {
+    const domainA = await seedDomain()
+    const domainB = await seedDomain()
+    const { id: userIdA, clerkId: clerkIdA } = await seedUser()
+    const { id: userIdB, clerkId: clerkIdB } = await seedUser()
+    await seedDomainMember({ domainId: domainA.id, userId: userIdA, role: 'AGENT' })
+    await seedDomainMember({ domainId: domainB.id, userId: userIdB, role: 'AGENT' })
+    const customer = await seedCustomer({ domainId: domainA.id })
+    const room = await seedRoom({ id: uid(), domainId: domainA.id, customerId: customer.id, status: 'LIVE' })
+
+    setClerk(clerkIdB)
+    await expect(onGetConversationState(room.id)).rejects.toThrow('FORBIDDEN')
+  })
+
+  it('returns messages in chronological order', async () => {
+    const domain = await seedDomain()
+    const { id: userId, clerkId } = await seedUser()
+    await seedDomainMember({ domainId: domain.id, userId, role: 'AGENT' })
+    const customer = await seedCustomer({ domainId: domain.id })
+    const room = await seedRoom({ id: uid(), domainId: domain.id, customerId: customer.id, status: 'LIVE' })
+
+    const older = new Date(Date.now() - 10_000)
+    const newer = new Date()
+    await client.chatMessage.create({
+      data: { chatRoomId: room.id, message: 'Second', senderType: 'BOT', createdAt: newer },
+    })
+    await client.chatMessage.create({
+      data: { chatRoomId: room.id, message: 'First', senderType: 'VISITOR', createdAt: older },
+    })
+
+    setClerk(clerkId)
+    const res = await onGetChatMessages(room.id)
+    expect(res?.ok).toBe(true)
+    const data = (res as any).data as any[]
+    expect(data[0].message.map((m: any) => m.message)).toEqual(['First', 'Second'])
   })
 })

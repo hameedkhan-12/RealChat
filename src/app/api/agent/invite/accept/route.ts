@@ -32,17 +32,26 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
     throw new HttpError(403, 'WRONG_EMAIL')
   }
 
-  // Atomic: create membership and mark invitation accepted in one transaction
-  const result = await client.$transaction(async (tx) => {
-    const membership = await tx.domainMember.create({
-      data: { domainId: invite.domainId, userId: user.id, role: invite.role },
+  // Atomic: create membership and mark invitation accepted in one transaction.
+  // A concurrent accept or a pre-existing membership can trip the unique
+  // constraint; treat that as an already-used invitation rather than a 500.
+  let result: { membership: { domainId: string; role: string; userId: string }; updatedInvite: unknown }
+  try {
+    result = await client.$transaction(async (tx) => {
+      const membership = await tx.domainMember.create({
+        data: { domainId: invite.domainId, userId: user.id, role: invite.role },
+      })
+      const updated = await tx.domainInvite.update({
+        where: { id: invite.id },
+        data: { acceptedAt: new Date() },
+      })
+      return { membership, updatedInvite: updated }
     })
-    const updated = await tx.domainInvite.update({
-      where: { id: invite.id },
-      data: { acceptedAt: new Date() },
-    })
-    return { membership, updatedInvite: updated }
-  })
+  } catch (e) {
+    const code = (e as { code?: string })?.code
+    if (code === 'P2002') throw new HttpError(409, 'TOKEN_ALREADY_USED')
+    throw e
+  }
 
   return NextResponse.json({
     ok: true,

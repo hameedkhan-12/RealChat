@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { GET } from './route'
 import { client } from '@/lib/prisma'
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 9 }),
+  getClientIp: () => '127.0.0.1',
+}))
 
 function makeRequest(url: string): Request {
   return new Request(url)

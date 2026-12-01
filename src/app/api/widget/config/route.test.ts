@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET } from './route'
 import { client } from '@/lib/prisma'
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 9 }),
+  getClientIp: () => '127.0.0.1',
+}))
 
 const PUBLIC_KEY = 'abcdef1234567890abcdef1234567890abcdef12'
 
@@ -118,6 +122,82 @@ describe('GET /api/widget/config', () => {
       launcherLabel: null,
     })
     expect(json.flow.steps).toEqual([])
+  })
+
+  it('reports a configuration error when only the site key is configured', async () => {
+    vi.stubEnv('NODE_ENV', 'test')
+    vi.stubEnv('TURNSTILE_SECRET_KEY', '')
+    vi.stubEnv('NEXT_PUBLIC_TURNSTILE_SITE_KEY', 'site-key-public')
+    vi.mocked(client.domain.findUnique).mockResolvedValue({
+      id: 'domain-1',
+      name: 'Acme',
+      timezone: 'UTC',
+      defaultLocale: 'en',
+      chatBot: null,
+    } as any)
+    vi.mocked(client.flowStep.findMany).mockResolvedValue([])
+
+    const res = await GET(request())
+    expect(res.status).toBe(500)
+    const json = await res.json()
+    expect(json.error).toBe('TURNSTILE_MISCONFIGURED')
+  })
+
+  it('reports a configuration error when only the secret is configured', async () => {
+    vi.stubEnv('NODE_ENV', 'test')
+    vi.stubEnv('TURNSTILE_SECRET_KEY', 'super-secret-value')
+    vi.stubEnv('NEXT_PUBLIC_TURNSTILE_SITE_KEY', '')
+    vi.mocked(client.domain.findUnique).mockResolvedValue({
+      id: 'domain-1',
+      name: 'Acme',
+      timezone: 'UTC',
+      defaultLocale: 'en',
+      chatBot: null,
+    } as any)
+    vi.mocked(client.flowStep.findMany).mockResolvedValue([])
+
+    const res = await GET(request())
+    expect(res.status).toBe(500)
+    const json = await res.json()
+    expect(json.error).toBe('TURNSTILE_MISCONFIGURED')
+  })
+
+  it('disables Turnstile in development when both keys are absent', async () => {
+    vi.stubEnv('NODE_ENV', 'development')
+    vi.stubEnv('TURNSTILE_SECRET_KEY', '')
+    vi.stubEnv('NEXT_PUBLIC_TURNSTILE_SITE_KEY', '')
+    vi.mocked(client.domain.findUnique).mockResolvedValue({
+      id: 'domain-1',
+      name: 'Acme',
+      timezone: 'UTC',
+      defaultLocale: 'en',
+      chatBot: null,
+    } as any)
+    vi.mocked(client.flowStep.findMany).mockResolvedValue([])
+
+    const res = await GET(request())
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.turnstile).toEqual({ enabled: false, siteKey: null })
+  })
+
+  it('reports a configuration error in production when both keys are absent', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('TURNSTILE_SECRET_KEY', '')
+    vi.stubEnv('NEXT_PUBLIC_TURNSTILE_SITE_KEY', '')
+    vi.mocked(client.domain.findUnique).mockResolvedValue({
+      id: 'domain-1',
+      name: 'Acme',
+      timezone: 'UTC',
+      defaultLocale: 'en',
+      chatBot: null,
+    } as any)
+    vi.mocked(client.flowStep.findMany).mockResolvedValue([])
+
+    const res = await GET(request())
+    expect(res.status).toBe(500)
+    const json = await res.json()
+    expect(json.error).toBe('TURNSTILE_MISCONFIGURED')
   })
 
   it('exposes the Turnstile site key but never the secret', async () => {

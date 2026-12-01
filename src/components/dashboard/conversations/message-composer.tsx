@@ -9,12 +9,16 @@ type Props = {
   conversationId: string
   domainId: string
   disabled?: boolean
+  /** Called after the server confirms the message. Lets the transcript
+   *  reconcile even when Pusher is unavailable. */
+  onSent?: () => void
 }
 
 export function MessageComposer({
   conversationId,
   domainId,
   disabled = false,
+  onSent,
 }: Props) {
   const [content, setContent] = useState('')
   const [sending, setSending] = useState(false)
@@ -29,6 +33,7 @@ export function MessageComposer({
       const res = await onOwnerSendMessage(domainId, conversationId, content.trim())
       if (res?.ok) {
         setContent('')
+        onSent?.()
       } else {
         setError(res?.error || 'Failed to send message')
       }

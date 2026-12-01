@@ -1,11 +1,9 @@
 import { client } from '@/lib/prisma'
-import { onGetChatMessages, onGetCustomerAnswers, onTakeoverConversation, onCloseConversation, onReturnToBot } from '@/actions/conversation'
+import { onGetChatMessages, onGetCustomerAnswers } from '@/actions/conversation'
 import { requireResourceAccess } from '@/lib/auth'
 import InfoBar from '@/components/infobar'
-import { ConversationHeader } from '@/components/dashboard/conversations/conversation-header'
 import { CustomerPanel } from '@/components/dashboard/conversations/customer-panel'
-import { ConversationRealtime } from '@/components/dashboard/conversations/conversation-realtime'
-import { Separator } from '@/components/ui/separator'
+import { ConversationDetail } from '@/components/dashboard/conversations/conversation-detail'
 import { notFound } from 'next/navigation'
 import React from 'react'
 
@@ -18,8 +16,9 @@ export default async function ConversationDetailPage({
 }: PageProps) {
   const { conversationId } = await params
 
-  // Authorize access to this conversation (tenant-scoped)
-  await requireResourceAccess('chatRoom', conversationId)
+  // Authorize access to this conversation (tenant-scoped). The membership
+  // drives which ownership actions are offered; the server still enforces them.
+  const access = await requireResourceAccess('chatRoom', conversationId)
 
   // Load the room to get customerId and metadata
   const room = await client.chatRoom.findUnique({
@@ -65,15 +64,13 @@ export default async function ConversationDetailPage({
   const questions = answersData?.questions ?? []
   const flowCompletedAt = room.flowCompletedAt
 
-  const disabled = !(room.status === 'LIVE' && room.assignedToUserId)
-
   return (
     <div className="w-full h-full flex flex-col">
       <InfoBar />
       <div className="flex-1 flex overflow-hidden">
-        {/* Left: header + realtime transcript + composer */}
+        {/* Left: header + ownership actions + realtime transcript + composer */}
         <div className="flex-1 flex flex-col overflow-hidden border-r border-border">
-          <ConversationHeader
+          <ConversationDetail
             conversation={{
               id: conversationId,
               status: room.status,
@@ -84,15 +81,10 @@ export default async function ConversationDetailPage({
               flowCompletedAt: room.flowCompletedAt,
               assignedAgent,
             }}
-          />
-          <Separator orientation="horizontal" className="h-full" />
-          <ConversationRealtime
-            conversationId={conversationId}
             domainId={room.domainId}
-            status={room.status}
-            assignedToUserId={room.assignedToUserId}
             initialMessages={messages}
-            disabled={disabled}
+            currentUserId={access.user.id}
+            role={access.membership.role}
           />
         </div>
 

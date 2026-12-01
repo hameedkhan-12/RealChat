@@ -1,28 +1,69 @@
 "use client"
 
-import { onGetAvailability, onSetAvailabilityRule, onDeleteAvailabilityRule, onSetAvailabilityException } from '@/actions/settings'
+import {
+  onGetAllAccountDomains,
+  onGetAvailability,
+  onSetAvailabilityRule,
+  onDeleteAvailabilityRule,
+  onSetAvailabilityException,
+} from '@/actions/settings'
 import InfoBar from '@/components/infobar'
 import React, { useEffect, useState } from 'react'
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
+type DomainOption = { id: string; name: string }
+
 const AvailabilityPage = () => {
+  const [domains, setDomains] = useState<DomainOption[]>([])
+  const [domainId, setDomainId] = useState('')
   const [rules, setRules] = useState<any[]>([])
   const [exceptions, setExceptions] = useState<any[]>([])
   const [settings, setSettings] = useState<any>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  // Resolve the account's domains first; availability is scoped to one domain.
+  useEffect(() => {
+    let cancelled = false
+    onGetAllAccountDomains()
+      .then((res) => {
+        if (cancelled) return
+        const list = res?.domains ?? []
+        setDomains(list)
+        if (list.length > 0) setDomainId((prev) => prev || list[0].id)
+        else setLoading(false)
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
-    onGetAvailability('current-domain')
+    if (!domainId) return
+    let cancelled = false
+    onGetAvailability(domainId)
       .then((res) => {
+        if (cancelled) return
         if (res?.ok) {
           setRules((res.data as any).rules || [])
           setExceptions((res.data as any).exceptions || [])
           setSettings((res.data as any).settings || {})
+          setError(null)
+        } else {
+          setError(res?.error === 'FORBIDDEN' ? 'You do not have access to this domain.' : 'Failed to load availability.')
         }
       })
-      .finally(() => setLoading(false))
-  }, [])
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [domainId])
 
   const minuteToTime = (m: number) => {
     const h = Math.floor(m / 60)
@@ -31,33 +72,38 @@ const AvailabilityPage = () => {
   }
 
   const onSetRule = async (weekday: number, start: string, end: string) => {
+    if (!domainId) return
     const [sh, sm] = start.split(':').map(Number)
     const [eh, em] = end.split(':').map(Number)
-    const res = await onSetAvailabilityRule('current-domain', weekday, sh * 60 + sm, eh * 60 + em)
+    const res = await onSetAvailabilityRule(domainId, weekday, sh * 60 + sm, eh * 60 + em)
     if (res?.ok) {
-      setRules(prev => {
-        const idx = prev.findIndex(r => r.weekday === weekday)
+      setRules((prev) => {
+        const idx = prev.findIndex((r) => r.weekday === weekday)
         if (idx >= 0) {
           const next = [...prev]
           next[idx] = { ...next[idx], startMinute: sh * 60 + sm, endMinute: eh * 60 + em }
           return next
         }
-        return [...prev, { domainId: 'current-domain', weekday, startMinute: sh * 60 + sm, endMinute: eh * 60 + em }]
+        return [...prev, { domainId, weekday, startMinute: sh * 60 + sm, endMinute: eh * 60 + em }]
       })
+    } else {
+      setError(res?.error === 'FORBIDDEN' ? 'Only an owner can change availability.' : 'Failed to save availability rule.')
     }
   }
 
   const onDeleteRule = async (weekday: number) => {
-    const res = await onDeleteAvailabilityRule('current-domain', weekday)
+    if (!domainId) return
+    const res = await onDeleteAvailabilityRule(domainId, weekday)
     if (res?.ok) {
-      setRules(prev => prev.filter(r => r.weekday !== weekday))
+      setRules((prev) => prev.filter((r) => r.weekday !== weekday))
     }
   }
 
   const onToggleException = async (id: string, date: string, closed: boolean) => {
-    const res = await onSetAvailabilityException('current-domain', date, !closed)
+    if (!domainId) return
+    const res = await onSetAvailabilityException(domainId, date, !closed)
     if (res?.ok) {
-      setExceptions(prev => prev.map(e => e.id === id ? { ...e, closed: !closed } : e))
+      setExceptions((prev) => prev.map((e) => (e.id === id ? { ...e, closed: !closed } : e)))
     }
   }
 
@@ -66,12 +112,30 @@ const AvailabilityPage = () => {
       <InfoBar />
       <div className="overflow-y-auto w-full chat-window flex-1 h-0">
         <div className="p-6">
-          <div className="mb-6">
-            <h1 className="text-xl font-bold">Availability</h1>
-            <p className="text-sm text-muted-foreground">Set when your bot is available to chat</p>
+          <div className="mb-6 flex items-end justify-between gap-4 flex-wrap">
+            <div>
+              <h1 className="text-xl font-bold">Availability</h1>
+              <p className="text-sm text-muted-foreground">Set the hours your visitors can book a call</p>
+            </div>
+            {domains.length > 0 && (
+              <select
+                value={domainId}
+                onChange={(e) => setDomainId(e.target.value)}
+                className="border rounded px-2 py-1.5 text-sm"
+              >
+                {domains.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
+          {error && <p className="mb-4 text-sm text-red-600">{error}</p>}
           {loading ? (
             <p className="text-muted-foreground">Loading...</p>
+          ) : !domainId ? (
+            <p className="text-muted-foreground">Create a domain first to configure availability.</p>
           ) : (
             <>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">

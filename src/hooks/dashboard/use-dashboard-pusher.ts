@@ -1,19 +1,34 @@
 'use client'
 
-import { useEffect, useRef, useCallback } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Pusher from 'pusher-js'
 import {
   CHANNEL,
-  ConversationEvent,
   MessageCreatedEvent,
   RoomUpdatedEvent,
-  HandoffRequestedEvent,
 } from '@/lib/conversation-events'
 
 type PusherEventHandlers = {
   onMessageCreated?: (data: { roomId: string; messageId: string }) => void
-  onRoomUpdated?: (data: { roomId: string; status: string; assignedToUserId: string | null }) => void
-  onHandoffRequested?: (data: { roomId: string; status: string }) => void
+  onRoomUpdated?: (data: {
+    roomId: string
+    status: string
+    assignedToUserId: string | null
+    updatedAt?: string
+  }) => void
+  /** Called after the connection is (re)established so callers can reconcile
+   *  missed events from the database. Pusher does not replay events. */
+  onReconnect?: () => void
+}
+
+/** Keep a bounded set of recently seen message ids so the same message
+ *  delivered on both the domain and room channel only fires once. */
+function remember(set: Set<string>, id: string, limit = 500) {
+  set.add(id)
+  if (set.size > limit) {
+    const oldest = set.values().next().value
+    if (oldest !== undefined) set.delete(oldest)
+  }
 }
 
 export function useDashboardPusher(
@@ -22,118 +37,110 @@ export function useDashboardPusher(
   handlers: PusherEventHandlers,
 ) {
   const pusherRef = useRef<Pusher | null>(null)
-  const subscribedChannels = useRef<Set<string>>(new Set())
   const handlersRef = useRef<PusherEventHandlers>(handlers)
+  const [connected, setConnected] = useState(false)
 
-  // Keep the handlers ref in sync with the latest handlers (outside render)
+  // Keep the handlers ref in sync without re-creating the Pusher client.
   useEffect(() => {
     handlersRef.current = handlers
   }, [handlers])
 
-  const subscribe = useCallback(
-    (pusher: Pusher, targetDomainId: string, targetRoomId?: string) => {
-      // Track subscribed channels to avoid re-subscribing
-      const domainCh = CHANNEL.domain(targetDomainId)
-
-      if (!subscribedChannels.current.has(domainCh)) {
-        const domainChannelRef = pusher.subscribe(domainCh)
-        subscribedChannels.current.add(domainCh)
-
-        domainChannelRef.bind('message.created', (data: MessageCreatedEvent) => {
-          handlersRef.current.onMessageCreated?.({
-            roomId: data.roomId,
-            messageId: data.messageId,
-          })
-        })
-        domainChannelRef.bind('room.updated', (data: RoomUpdatedEvent) => {
-          if (targetRoomId && data.roomId !== targetRoomId) return
-          handlersRef.current.onRoomUpdated?.({
-            roomId: data.roomId,
-            status: data.status,
-            assignedToUserId: data.assignedToUserId ?? null,
-          })
-        })
-        domainChannelRef.bind('handoff.requested', (data: HandoffRequestedEvent) => {
-          if (targetRoomId && data.roomId !== targetRoomId) return
-          handlersRef.current.onHandoffRequested?.({
-            roomId: data.roomId,
-            status: data.status,
-          })
-        })
-      }
-
-      // Subscribe to room channel if a specific room is open
-      if (targetRoomId) {
-        const roomCh = CHANNEL.room(targetRoomId)
-        if (!subscribedChannels.current.has(roomCh)) {
-          const roomChannelRef = pusher.subscribe(roomCh)
-          subscribedChannels.current.add(roomCh)
-
-          roomChannelRef.bind('message.created', (data: MessageCreatedEvent) => {
-            handlersRef.current.onMessageCreated?.({
-              roomId: data.roomId,
-              messageId: data.messageId,
-            })
-          })
-          roomChannelRef.bind('room.updated', (data: RoomUpdatedEvent) => {
-            handlersRef.current.onRoomUpdated?.({
-              roomId: data.roomId,
-              status: data.status,
-              assignedToUserId: data.assignedToUserId ?? null,
-            })
-          })
-        }
-      }
-    },
-    [],
-  )
-
+  // Create/dispose the client when the domain changes. Pusher-js handles
+  // automatic reconnection; we only observe it here.
   useEffect(() => {
     const key = process.env.NEXT_PUBLIC_PUSHER_KEY
     const cluster = process.env.NEXT_PUBLIC_PUSHER_CLUSTER
-
-    if (!key || !cluster || !domainId) {
-      // Pusher not configured or no domain - skip realtime
-      return
-    }
-
-    if (pusherRef.current) {
-      // Re-subscribe when domain/room changes
-      subscribe(pusherRef.current, domainId, roomId)
-      return
-    }
+    if (!key || !cluster || !domainId) return
 
     const pusher = new Pusher(key, {
       cluster,
       authEndpoint: '/api/pusher/auth',
-      auth: {
-        params: {},
-      },
       disableStats: true,
       enabledTransports: ['ws', 'wss'],
     })
-
-    pusher.connection.bind('connected', () => {
-      subscribe(pusher, domainId, roomId)
-    })
-
-    pusher.connection.bind('disconnected', () => {
-      // Reconnection handled automatically by pusher-js; resubscribe on reconnect
-      pusher.connection.bind('connected', () => {
-        subscribe(pusher, domainId, roomId)
-      })
-    })
-
     pusherRef.current = pusher
 
+    const onConnected = () => {
+      setConnected(true)
+      handlersRef.current.onReconnect?.()
+    }
+    const onDisconnected = () => setConnected(false)
+    const onUnavailable = () => setConnected(false)
+
+    pusher.connection.bind('connected', onConnected)
+    pusher.connection.bind('disconnected', onDisconnected)
+    pusher.connection.bind('unavailable', onUnavailable)
+
     return () => {
-      const channelsCopy = Array.from(subscribedChannels.current)
-      channelsCopy.forEach((channelName) => {
-        try { pusher.unsubscribe(channelName) } catch { /* ignore */ }
-      })
-      subscribedChannels.current.clear()
+      pusher.connection.unbind('connected', onConnected)
+      pusher.connection.unbind('disconnected', onDisconnected)
+      pusher.connection.unbind('unavailable', onUnavailable)
       pusher.disconnect()
       pusherRef.current = null
+      setConnected(false)
     }
-  }, [domainId, roomId, subscribe])
+  }, [domainId])
+
+  // (Re)subscribe whenever the domain or open room changes. Cleanup removes
+  // the old bindings/channels so a conversation switch cannot leak events
+  // from the previous room.
+  useEffect(() => {
+    const pusher = pusherRef.current
+    if (!pusher || !domainId) return
+
+    const seenMessageIds = new Set<string>()
+    const lastRoomEvent = new Map<string, string>()
+
+    const onMessage = (data: MessageCreatedEvent) => {
+      if (!data?.roomId || !data?.messageId) return
+      if (seenMessageIds.has(data.messageId)) return
+      remember(seenMessageIds, data.messageId)
+      handlersRef.current.onMessageCreated?.({
+        roomId: data.roomId,
+        messageId: data.messageId,
+      })
+    }
+
+    const onRoom = (data: RoomUpdatedEvent) => {
+      if (!data?.roomId) return
+      // The detail view only cares about its own room.
+      if (roomId && data.roomId !== roomId) return
+      // The same transition is published on both the domain and room channel.
+      // Drop only exact duplicate deliveries; two genuinely different rapid
+      // transitions must both reach the handler.
+      const eventKey = `${data.status}|${data.assignedToUserId ?? ''}|${data.updatedAt ?? ''}`
+      if (lastRoomEvent.get(data.roomId) === eventKey) return
+      lastRoomEvent.set(data.roomId, eventKey)
+      handlersRef.current.onRoomUpdated?.({
+        roomId: data.roomId,
+        status: data.status,
+        assignedToUserId: data.assignedToUserId ?? null,
+        updatedAt: data.updatedAt,
+      })
+    }
+
+    const channels: string[] = [CHANNEL.domain(domainId)]
+    if (roomId) channels.push(CHANNEL.room(roomId))
+
+    const subscriptions = channels.map((name) => {
+      const channel = pusher.subscribe(name)
+      channel.bind('message.created', onMessage)
+      channel.bind('room.updated', onRoom)
+      return { name, channel }
+    })
+
+    return () => {
+      for (const { name, channel } of subscriptions) {
+        channel.unbind('message.created', onMessage)
+        channel.unbind('room.updated', onRoom)
+        try {
+          pusher.unsubscribe(name)
+        } catch {
+          // already unsubscribed/disconnected
+        }
+      }
+    }
+  }, [domainId, roomId])
+
+  return { connected }
 }

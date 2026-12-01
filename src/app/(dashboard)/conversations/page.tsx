@@ -3,6 +3,7 @@ import { onGetDomainChatRooms } from '@/actions/conversation'
 import { ChatRoomItem } from '@/actions/conversation'
 import InfoBar from '@/components/infobar'
 import { DomainSelector } from './domain-selector'
+import { ConversationsRealtime } from '@/components/dashboard/conversations/conversations-realtime'
 import { DashboardConversationQuerySchema } from '@/lib/validations/dashboard/conversation-query.schema'
 
 const STATUS_LABELS: Record<string, string> = {
@@ -84,6 +85,7 @@ export default async function ConversationsPage({
           <div className="flex items-center gap-3">
             <span className="text-sm font-medium text-muted-foreground">Domain:</span>
             <DomainSelector domains={domains} defaultValue={domainId} />
+            <ConversationsRealtime domainId={domainId || undefined} />
           </div>
           <div className="flex items-center gap-2 flex-1">
             <span className="text-xs font-medium text-muted-foreground">Status filter:</span>
@@ -145,7 +147,7 @@ export default async function ConversationsPage({
               rooms.map((r) => (
                 <a
                   key={r.id}
-                  href={buildUrl({ ...baseParams, room: r.id, cursor: undefined })}
+                  href={`/conversations/${r.id}`}
                   className="block p-3 rounded-lg border transition-colors border-transparent hover:bg-muted/50"
                 >
                   <div className="flex-1 min-w-0">

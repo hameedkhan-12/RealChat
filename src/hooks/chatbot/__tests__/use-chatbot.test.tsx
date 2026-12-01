@@ -8,15 +8,44 @@ const { pusherInstances } = vi.hoisted(() => ({ pusherInstances: [] as any[] }))
 vi.mock('pusher-js', () => ({
   default: class MockPusher {
     options: any
-    connection = { bind: vi.fn() }
+    connectionHandlers = new Map<string, Set<(...args: any[]) => void>>()
+    connection = {
+      bind: (event: string, handler: (...args: any[]) => void) => {
+        if (!this.connectionHandlers.has(event)) this.connectionHandlers.set(event, new Set())
+        this.connectionHandlers.get(event)!.add(handler)
+      },
+      unbind: (event: string, handler: (...args: any[]) => void) => {
+        this.connectionHandlers.get(event)?.delete(handler)
+      },
+    }
+    channels: any[] = []
     constructor(_key: string, options: any) {
       this.options = options
       pusherInstances.push(this)
     }
-    subscribe() {
-      return { bind: vi.fn(), unbind: vi.fn() }
+    subscribe(name: string) {
+      const handlers = new Map<string, Set<(...args: any[]) => void>>()
+      const channel = {
+        name,
+        bind: (event: string, handler: (...args: any[]) => void) => {
+          if (!handlers.has(event)) handlers.set(event, new Set())
+          handlers.get(event)!.add(handler)
+        },
+        unbind: vi.fn((event?: string, handler?: (...args: any[]) => void) => {
+          if (event && handler) handlers.get(event)?.delete(handler)
+          else handlers.clear()
+        }),
+        emit: (event: string, data: any) => {
+          for (const handler of handlers.get(event) ?? []) handler(data)
+        },
+      }
+      this.channels.push(channel)
+      return channel
     }
     disconnect = vi.fn()
+    emitConnection(event: string) {
+      for (const handler of this.connectionHandlers.get(event) ?? []) handler()
+    }
   },
 }))
 
@@ -93,6 +122,21 @@ function installFetch(handlers: {
 
 function sessionCalls(fetchMock: ReturnType<typeof installFetch>): any[] {
   return fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/widget/session'))
+}
+
+function messagesCalls(fetchMock: ReturnType<typeof installFetch>): any[] {
+  return fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/widget/messages'))
+}
+
+function messagePosts(fetchMock: ReturnType<typeof installFetch>): any[] {
+  return fetchMock.mock.calls.filter((call: any) => {
+    const [url, init] = call
+    return String(url).includes('/api/widget/message') && init?.method === 'POST'
+  })
+}
+
+function restoreSession() {
+  window.localStorage.setItem(`realchat:${PUBLIC_KEY}:session_token`, 'stored-token')
 }
 
 function renderChat(options: Record<string, any> = {}, strict = false) {
@@ -265,5 +309,202 @@ describe('useChatBot session orchestrator', () => {
 
     expect(sessionCalls(fetchMock)).toHaveLength(1)
     expect(window.localStorage.getItem(`realchat:${PUBLIC_KEY}:session_token`)).toBe('new-token')
+  })
+
+  it('preserves the token and allows retry on 429 during restore', async () => {
+    window.localStorage.setItem(`realchat:${PUBLIC_KEY}:session_token`, 'stored-token')
+    const fetchMock = installFetch({
+      messages: () => jsonResponse({ ok: false, error: 'RATE_LIMITED' }, 429),
+    })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(result.current.errors).toBeTruthy())
+    expect(result.current.sessionToken).toBeUndefined()
+    expect(window.localStorage.getItem(`realchat:${PUBLIC_KEY}:session_token`)).toBe('stored-token')
+    expect(sessionCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('preserves the token and allows retry on 5xx during restore', async () => {
+    window.localStorage.setItem(`realchat:${PUBLIC_KEY}:session_token`, 'stored-token')
+    const fetchMock = installFetch({
+      messages: () => jsonResponse({ ok: false, error: 'INTERNAL' }, 500),
+    })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(result.current.errors).toBeTruthy())
+    expect(window.localStorage.getItem(`realchat:${PUBLIC_KEY}:session_token`)).toBe('stored-token')
+    expect(sessionCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('preserves the token on a network failure during restore', async () => {
+    window.localStorage.setItem(`realchat:${PUBLIC_KEY}:session_token`, 'stored-token')
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/widget/config')) return jsonResponse(baseConfig())
+      if (url.includes('/api/widget/messages')) throw new Error('network down')
+      if (url.includes('/api/widget/session')) return jsonResponse(createdPayload)
+      return jsonResponse({ ok: false }, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = renderChat()
+    await waitFor(() => expect(result.current.errors).toBeTruthy())
+    expect(window.localStorage.getItem(`realchat:${PUBLIC_KEY}:session_token`)).toBe('stored-token')
+    expect(sessionCalls(fetchMock as any)).toHaveLength(0)
+  })
+
+  it('clears the token on 409 closed conversation during restore and creates a new one', async () => {
+    window.localStorage.setItem(`realchat:${PUBLIC_KEY}:session_token`, 'stale-token')
+    const fetchMock = installFetch({
+      messages: () => jsonResponse({ ok: false, error: 'ROOM_CLOSED' }, 409),
+    })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(result.current.sessionToken).toBe('new-token'))
+    expect(window.localStorage.getItem(`realchat:${PUBLIC_KEY}:session_token`)).toBe('new-token')
+  })
+
+  it('applies room.updated status and reconciles from the authoritative endpoint', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_KEY', 'pusher-key')
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_CLUSTER', 'eu')
+    restoreSession()
+    let authoritativeStatus = 'BOT'
+    const fetchMock = installFetch({
+      messages: () => jsonResponse({ ...restoredPayload, status: authoritativeStatus }),
+    })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(result.current.sessionToken).toBe('stored-token'))
+    await waitFor(() => expect(pusherInstances).toHaveLength(1))
+
+    const pusher = pusherInstances[0]
+    const channel = pusher.channels[0]
+
+    // The DB was updated before Pusher published, so the refetch sees it too.
+    authoritativeStatus = 'WAITING_AGENT'
+    const before = messagesCalls(fetchMock).length
+    act(() => {
+      channel.emit('room.updated', {
+        roomId: 'room-restored',
+        status: 'WAITING_AGENT',
+        assignedToUserId: null,
+      })
+    })
+
+    await waitFor(() => expect(result.current.status).toBe('WAITING_AGENT'))
+    await waitFor(() => expect(messagesCalls(fetchMock).length).toBe(before + 1))
+  })
+
+  it('tracks realtime connection state and reconciles after reconnecting', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_KEY', 'pusher-key')
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_CLUSTER', 'eu')
+    restoreSession()
+    const fetchMock = installFetch({ messages: () => jsonResponse(restoredPayload) })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(pusherInstances).toHaveLength(1))
+    const pusher = pusherInstances[0]
+
+    act(() => pusher.emitConnection('connected'))
+    await waitFor(() => expect(result.current.realtimeConnected).toBe(true))
+
+    const before = messagesCalls(fetchMock).length
+    act(() => pusher.emitConnection('disconnected'))
+    await waitFor(() => expect(result.current.realtimeConnected).toBe(false))
+
+    act(() => pusher.emitConnection('connected'))
+    await waitFor(() => expect(result.current.realtimeConnected).toBe(true))
+    // Events missed while offline are not replayed; a reconnect refetches.
+    await waitFor(() => expect(messagesCalls(fetchMock).length).toBeGreaterThan(before))
+  })
+
+  it('deduplicates a message delivered twice and appends it only once', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_KEY', 'pusher-key')
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_CLUSTER', 'eu')
+    restoreSession()
+    const messages = [{ id: 'm1', role: 'assistant', content: 'Hello from agent', createdAt: new Date().toISOString() }]
+    const fetchMock = installFetch({
+      messages: () => jsonResponse({ ...restoredPayload, messages }),
+    })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(pusherInstances).toHaveLength(1))
+    const pusher = pusherInstances[0]
+    const channel = pusher.channels[0]
+
+    const before = messagesCalls(fetchMock).length
+    act(() => {
+      channel.emit('message.created', { roomId: 'room-restored', messageId: 'm1' })
+      channel.emit('message.created', { roomId: 'room-restored', messageId: 'm1' })
+    })
+
+    await waitFor(() =>
+      expect(result.current.onChats.filter((m) => m.id === 'm1')).toHaveLength(1),
+    )
+    await waitFor(() => expect(messagesCalls(fetchMock).length).toBe(before + 1))
+  })
+
+  it('ignores messages for a different room', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_KEY', 'pusher-key')
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_CLUSTER', 'eu')
+    restoreSession()
+    const fetchMock = installFetch({ messages: () => jsonResponse(restoredPayload) })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(pusherInstances).toHaveLength(1))
+    const pusher = pusherInstances[0]
+    const channel = pusher.channels[0]
+
+    const before = messagesCalls(fetchMock).length
+    act(() => channel.emit('message.created', { roomId: 'other-room', messageId: 'm2' }))
+
+    // No refetch for another room's event.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(messagesCalls(fetchMock).length).toBe(before)
+    expect(result.current.status).toBe('BOT')
+  })
+
+  it('disables sending once the conversation is CLOSED', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_KEY', 'pusher-key')
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_CLUSTER', 'eu')
+    restoreSession()
+    const fetchMock = installFetch({ messages: () => jsonResponse(restoredPayload) })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(pusherInstances).toHaveLength(1))
+    const pusher = pusherInstances[0]
+    const channel = pusher.channels[0]
+
+    act(() => {
+      channel.emit('room.updated', {
+        roomId: 'room-restored',
+        status: 'CLOSED',
+        assignedToUserId: null,
+      })
+    })
+    await waitFor(() => expect(result.current.status).toBe('CLOSED'))
+
+    await act(async () => {
+      await result.current.sendQuestion('hello?')
+    })
+    expect(messagePosts(fetchMock)).toHaveLength(0)
+  })
+
+  it('removes channel and connection handlers on unmount', async () => {
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_KEY', 'pusher-key')
+    vi.stubEnv('NEXT_PUBLIC_PUSHER_CLUSTER', 'eu')
+    restoreSession()
+    installFetch({ messages: () => jsonResponse(restoredPayload) })
+
+    const { unmount } = renderChat()
+    await waitFor(() => expect(pusherInstances).toHaveLength(1))
+    const pusher = pusherInstances[0]
+    const channel = pusher.channels[0]
+
+    unmount()
+
+    expect(channel.unbind).toHaveBeenCalled()
+    expect(pusher.connectionHandlers.get('connected')?.size ?? 0).toBe(0)
+    expect(pusher.disconnect).toHaveBeenCalled()
   })
 })

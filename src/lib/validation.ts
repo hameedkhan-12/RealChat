@@ -32,6 +32,7 @@ export const SessionBody = z.object({
   pageUrl: PageUrlSchema.optional(),
   utm: UtmSchema.optional(),
   locale: LocaleSchema.optional(),
+  idempotencyKey: z.string().uuid().optional(),
 })
 
 export const MessageBody = z.discriminatedUnion('kind', [

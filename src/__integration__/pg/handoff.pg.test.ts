@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { currentUser } from '@clerk/nextjs/server'
 import { client } from '@/lib/prisma'
 import { hashToken } from '@/lib/session'
+import { sendMail } from '@/lib/mail'
 import { POST as handoff } from '@/app/api/widget/handoff/route'
+import { POST as takeover } from '@/app/api/agent/takeover/route'
 import { uid, seedDomain, seedUser, seedDomainMember, seedCustomer, seedRoom, cleanup, getRoom } from './seed'
 
 function makeReq(token: string, body: Record<string, unknown> = {}) {
@@ -9,6 +12,14 @@ function makeReq(token: string, body: Record<string, unknown> = {}) {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
+  })
+}
+
+function makeTakeoverReq(domainId: string, chatRoomId: string) {
+  return new Request('http://localhost/api/agent/takeover', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ domainId, chatRoomId }),
   })
 }
 
@@ -129,6 +140,69 @@ describe('widget handoff (real PostgreSQL)', () => {
 
     expect(freshA?.status).toBe('WAITING_AGENT')
     expect(freshB?.status).toBe('BOT')
+  })
+
+  it('notifies the tenant only once for repeated handoff requests', async () => {
+    const domain = await seedDomain()
+    await client.domain.update({
+      where: { id: domain.id },
+      data: { notificationEmails: ['owner@example.com'] },
+    })
+    const { room, token } = await seedBotRoom(domain.id)
+    await client.customer.update({ where: { id: room.customerId }, data: { email: 'visitor@example.com' } })
+
+    vi.mocked(sendMail).mockClear()
+    const res1 = await handoff(makeReq(token))
+    expect(res1.status).toBe(200)
+    const res2 = await handoff(makeReq(token))
+    expect(res2.status).toBe(200)
+
+    expect(vi.mocked(sendMail)).toHaveBeenCalledTimes(1)
+    const fresh = await getRoom(room.id)
+    expect(fresh?.handoffRequestedAt).toBeTruthy()
+  })
+
+  it('preserves the transcript and questionnaire answers across handoff', async () => {
+    const domain = await seedDomain()
+    const { room, token } = await seedBotRoom(domain.id)
+
+    await client.chatMessage.create({
+      data: { chatRoomId: room.id, message: 'Existing visitor message', senderType: 'VISITOR' },
+    })
+    await client.customerResponses.create({
+      data: {
+        id: uid(),
+        roomId: room.id,
+        customerId: room.customerId,
+        stepKey: 'name',
+        question: 'What is your name?',
+        answered: 'Ada',
+      },
+    })
+
+    const res = await handoff(makeReq(token))
+    expect(res.status).toBe(200)
+
+    expect(await client.chatMessage.count({ where: { chatRoomId: room.id } })).toBe(1)
+    expect(await client.customerResponses.count({ where: { roomId: room.id } })).toBe(1)
+  })
+
+  it('allows an agent to take over a conversation that requested handoff', async () => {
+    const domain = await seedDomain()
+    const { room, token } = await seedBotRoom(domain.id)
+    const { user: agent, clerkId } = await seedAgent(domain.id)
+
+    const handoffRes = await handoff(makeReq(token))
+    expect(handoffRes.status).toBe(200)
+    expect((await getRoom(room.id))?.assignedToUserId).toBeNull()
+
+    vi.mocked(currentUser).mockResolvedValue({ id: clerkId } as any)
+    const takeoverRes = await takeover(makeTakeoverReq(domain.id, room.id))
+    expect(takeoverRes.status).toBe(200)
+
+    const fresh = await getRoom(room.id)
+    expect(fresh?.status).toBe('LIVE')
+    expect(fresh?.assignedToUserId).toBe(agent.id)
   })
 })
 

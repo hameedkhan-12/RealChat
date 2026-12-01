@@ -3,7 +3,7 @@ import { client } from '@/lib/prisma'
 import { handle, readJson, assertSameOrigin, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { createSessionToken } from '@/lib/session'
-import { verifyTurnstile } from '@/lib/widget-auth'
+import { getTurnstileConfig, verifyTurnstile } from '@/lib/widget-auth'
 import { SessionBody } from '@/lib/validation'
 
 export const POST = handle(async (req: Request) => {
@@ -20,29 +20,76 @@ export const POST = handle(async (req: Request) => {
   const perKey = await rateLimit(`sess:key:${input.key}`, 300, 60, true)
   if (!perKey.success) throw new HttpError(429, 'RATE_LIMITED')
 
-  if (!(await verifyTurnstile(input.turnstileToken, ip))) throw new HttpError(403, 'BOT_CHECK_FAILED')
+  const turnstile = getTurnstileConfig()
+  if (turnstile.misconfigured) throw new HttpError(500, 'TURNSTILE_MISCONFIGURED')
+  if (turnstile.enabled && !(await verifyTurnstile(input.turnstileToken, ip))) throw new HttpError(403, 'BOT_CHECK_FAILED')
 
   const { token, hash } = createSessionToken()
-  const result = await client.$transaction(async (tx) => {
-    const customer = await tx.customer.create({
-      data: { domainId: domain.id },
+
+  // Idempotency: a client that lost the response after the transaction committed
+  // can retry with the same key and receive a fresh token for the existing room
+  // instead of creating a duplicate customer + room.
+  if (input.idempotencyKey) {
+    const existing = await client.chatRoom.findUnique({
+      where: { domainId_idempotencyKey: { domainId: domain.id, idempotencyKey: input.idempotencyKey } },
       select: { id: true },
     })
-    const room = await tx.chatRoom.create({
-      data: {
-        domainId: domain.id,
-        customerId: customer.id,
-        sessionTokenHash: hash,
-        pageUrl: input.pageUrl ?? null,
-        utm: input.utm ?? undefined,
-        locale: input.locale ?? null,
-      },
-      select: { id: true },
-    })
-    return { customer, room }
-  })
+    if (existing) {
+      await client.chatRoom.update({
+        where: { id: existing.id },
+        data: { sessionTokenHash: hash, lastActivityAt: new Date() },
+      })
+      return NextResponse.json(
+        { ok: true, sessionToken: token, chatRoomId: existing.id },
+        { headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
+  }
+
+  let roomId: string
+  try {
+    const room = await client.$transaction(async (tx) => {
+      const customer = await tx.customer.create({
+        data: { domainId: domain.id },
+        select: { id: true },
+      })
+      return tx.chatRoom.create({
+        data: {
+          domainId: domain.id,
+          customerId: customer.id,
+          sessionTokenHash: hash,
+          idempotencyKey: input.idempotencyKey ?? null,
+          pageUrl: input.pageUrl ?? null,
+          utm: input.utm ?? undefined,
+          locale: input.locale ?? null,
+        },
+        select: { id: true },
+      })
+    }, { maxWait: 10_000, timeout: 15_000 })
+    roomId = room.id
+  } catch (e: any) {
+    // Concurrent insert race on (domainId, idempotencyKey): reuse the winner.
+    if (e?.code === 'P2002' && input.idempotencyKey) {
+      const existing = await client.chatRoom.findUnique({
+        where: { domainId_idempotencyKey: { domainId: domain.id, idempotencyKey: input.idempotencyKey } },
+        select: { id: true },
+      })
+      if (existing) {
+        await client.chatRoom.update({
+          where: { id: existing.id },
+          data: { sessionTokenHash: hash, lastActivityAt: new Date() },
+        })
+        return NextResponse.json(
+          { ok: true, sessionToken: token, chatRoomId: existing.id },
+          { headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+    }
+    throw e
+  }
+
   return NextResponse.json(
-    { ok: true, sessionToken: token, chatRoomId: result.room.id },
+    { ok: true, sessionToken: token, chatRoomId: roomId },
     { headers: { 'Cache-Control': 'no-store' } }
   )
 })

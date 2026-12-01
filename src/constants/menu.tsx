@@ -22,6 +22,7 @@ export const SIDE_BAR_MENU: SIDE_BAR_MENU_PROPS[] = [
   { label: 'Team', icon: <PersonIcon />, path: 'team' },
   { label: 'Settings', icon: <SettingsIcon />, path: 'settings' },
   { label: 'Appointments', icon: <CalIcon />, path: 'appointments' },
+  { label: 'Availability', icon: <TimerIcon />, path: 'availability' },
 ]
 
 type TABS_MENU_PROPS = { label: string; icon?: React.ReactNode }

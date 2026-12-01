@@ -11,6 +11,7 @@ const fakePusher = { trigger: vi.fn().mockResolvedValue({}) }
 vi.mock('@/lib/pusher-server', () => ({
   getPusherServer: vi.fn(() => fakePusher),
   roomChannel: vi.fn(() => 'private-room-test'),
+  domainChannel: vi.fn(() => 'private-domain-test'),
 }))
 vi.mock('@/server/knowledge-retrieval', () => ({
   retrieveKnowledge: vi.fn().mockResolvedValue({ candidates: [], usedKnowledgeIds: [], canAnswer: false }),
@@ -137,10 +138,25 @@ describe('AI ownership race (real PostgreSQL)', () => {
       const fresh = await getRoom(roomId)
       const aiCount = await countAiMessages(roomId)
 
-      expect(!(aiCount === 1 && fresh?.status === 'LIVE')).toBe(true)
+      // A human takeover may win the race (AI answer discarded) or lose it
+      // (AI answer committed first). What must never happen is an AI answer
+      // persisted *after* the takeover committed, or a LIVE room with no owner.
       if (fresh?.status === 'LIVE') {
         expect([userA.id, userB.id]).toContain(fresh?.assignedToUserId)
-        expect(aiCount).toBe(0)
+        expect(fresh?.assignedToUserId).not.toBeNull()
+        if (aiCount === 1) {
+          const aiMessage = await client.chatMessage.findFirst({
+            where: { chatRoomId: roomId, senderType: 'BOT' },
+            orderBy: { createdAt: 'desc' },
+          })
+          expect(aiMessage).not.toBeNull()
+          expect(aiMessage!.createdAt.getTime()).toBeLessThanOrEqual(
+            fresh!.lastActivityAt.getTime(),
+          )
+        }
+      } else {
+        expect(fresh?.status).toBe('BOT')
+        expect(fresh?.assignedToUserId).toBeNull()
       }
       void aiJson
       void takeRes

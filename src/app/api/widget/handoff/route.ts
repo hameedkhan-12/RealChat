@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
-import { handle, HttpError } from '@/lib/http'
+import { handle, assertSameOrigin, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireWidgetSession } from '@/lib/widget-auth'
 import { sendMail } from '@/lib/mail'
 import { requestHandoff } from '@/server/conversation-ownership'
 
 export const POST = handle(async (req: Request): Promise<NextResponse> => {
+  assertSameOrigin(req)
   const ip = getClientIp(req)
   const rl = await rateLimit(`handoff:${ip}`, 10, 60, true)
   if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
@@ -13,12 +14,14 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   const { room } = await requireWidgetSession(req)
 
   // Delegate to centralized ownership service (atomic BOT → WAITING_AGENT,
-  // idempotent on repeated requests, publishes after commit).
+  // idempotent on repeated requests, publishes after commit). Requesting a
+  // human never assigns a human owner.
   const result = await requestHandoff(room.id, room.domainId)
 
-  // Notify tenant via email (notificationEmails)
-  const emails = room.domain.notificationEmails ?? []
-  if (emails.length && room.customer) {
+  // Notify the tenant only on the transition that actually created the request.
+  // Repeated requests must not duplicate notifications.
+  const emails = room.domain?.notificationEmails ?? []
+  if (result.transitioned && emails.length && room.customer) {
     try {
       await sendMail({
         to: emails,

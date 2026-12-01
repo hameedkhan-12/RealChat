@@ -12,7 +12,6 @@ describe('widget session (real PostgreSQL)', () => {
 
   afterEach(async () => {
     await cleanup()
-    vi.unstubAllEnvs()
   })
 
   it('persists attribution and derives the tenant from the public key', async () => {
@@ -105,5 +104,65 @@ describe('widget session (real PostgreSQL)', () => {
       })
     )
     expect(res.status).toBe(401)
+  })
+
+  it('reuses the same room when retrying with the same idempotency key', async () => {
+    const domain = await seedDomain({ publicKey: uid().replace(/-/g, '') })
+    const idempotencyKey = uid()
+
+    const first = await createSession(
+      new Request('http://localhost/api/widget/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key: domain.publicKey, idempotencyKey }),
+      })
+    )
+    expect(first.status).toBe(200)
+    const firstJson = await first.json()
+
+    const second = await createSession(
+      new Request('http://localhost/api/widget/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key: domain.publicKey, idempotencyKey }),
+      })
+    )
+    expect(second.status).toBe(200)
+    const secondJson = await second.json()
+
+    expect(secondJson.chatRoomId).toBe(firstJson.chatRoomId)
+    const rooms = await client.chatRoom.findMany({ where: { domainId: domain.id } })
+    expect(rooms).toHaveLength(1)
+  })
+
+  it('does not create duplicate rooms for concurrent requests with the same key', async () => {
+    const domain = await seedDomain({ publicKey: uid().replace(/-/g, '') })
+    const idempotencyKey = uid()
+
+    const [a, b] = await Promise.all([
+      createSession(
+        new Request('http://localhost/api/widget/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: domain.publicKey, idempotencyKey }),
+        })
+      ),
+      createSession(
+        new Request('http://localhost/api/widget/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: domain.publicKey, idempotencyKey }),
+        })
+      ),
+    ])
+
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
+    const aJson = await a.json()
+    const bJson = await b.json()
+    expect(aJson.chatRoomId).toBe(bJson.chatRoomId)
+
+    const rooms = await client.chatRoom.findMany({ where: { domainId: domain.id } })
+    expect(rooms).toHaveLength(1)
   })
 })

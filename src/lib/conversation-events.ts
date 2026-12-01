@@ -1,8 +1,13 @@
 /**
- * Shared Pusher event types for RealChat.
+ * Shared Pusher event contracts for RealChat.
  * Used by both backend publish calls and frontend channel subscriptions.
- * Only minimal event data is published over Pusher; clients must recover
- * full state from the persisted database records.
+ *
+ * Pusher is notification-only: PostgreSQL is the source of truth. Events carry
+ * only the identifiers/state needed to trigger an authorized refetch, never
+ * visitor content or other private data.
+ *
+ * Canonical status contract: every ownership/status transition (including
+ * handoff) publishes `room.updated`. There is no separate handoff event.
  */
 
 /** Channel naming prefixes */
@@ -11,38 +16,26 @@ export const CHANNEL = {
   room: (roomId: string) => `private-room-${roomId}`,
 } as const
 
-/** Conversation lifecycle event names. Kept minimal so clients never
- *  receive private customer data over the wire. */
-export type ConversationEventType =
-  | 'message.created'
-  | 'room.updated'
-  | 'handoff.requested'
+/** Conversation lifecycle event names. */
+export type ConversationEventType = 'message.created' | 'room.updated'
 
 /** Minimal payload published when a new message is persisted.
- *  Clients should fetch the full message via GET /api/widget/messages
- *  (visitor) or GET /api/dashboard/conversations/:id/messages (dashboard)
- *  using the messageId to recover the complete record.
- */
+ *  Clients must recover the full record from the database (authorized read). */
 export type MessageCreatedEvent = {
-  type: 'message.created'
+  type?: 'message.created'
   roomId: string
   messageId: string
-  senderType: 'VISITOR' | 'BOT' | 'AGENT'
 }
 
-/** Minimal payload published when conversation ownership/status changes. */
+/** Minimal payload published when conversation ownership/status changes.
+ *  `updatedAt` is the publication timestamp and lets clients discard
+ *  out-of-order duplicate deliveries from the room + domain channels. */
 export type RoomUpdatedEvent = {
-  type: 'room.updated'
+  type?: 'room.updated'
   roomId: string
   status: 'BOT' | 'WAITING_AGENT' | 'LIVE' | 'CLOSED'
   assignedToUserId: string | null
+  updatedAt?: string
 }
 
-/** Minimal payload published when a visitor requests human handoff. */
-export type HandoffRequestedEvent = {
-  type: 'handoff.requested'
-  roomId: string
-  status: 'WAITING_AGENT'
-}
-
-export type ConversationEvent = MessageCreatedEvent | RoomUpdatedEvent | HandoffRequestedEvent
+export type ConversationEvent = MessageCreatedEvent | RoomUpdatedEvent

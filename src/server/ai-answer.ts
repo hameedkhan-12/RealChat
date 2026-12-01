@@ -114,9 +114,15 @@ export async function generateGroundedAnswer(
       responseFormat: { type: 'json_object' },
     })
 
-    // Validate every provider response with Zod before trusting it.
-    // Never blindly parse arbitrary text from the model.
-    const parsed = GenerateAnswerSchema.safeParse(grounded)
+    // Validate the provider's structured output with Zod before trusting it.
+    // The provider returns knowledge references as indices into `selected`; map
+    // them to real knowledge ids below.
+    const parsed = GenerateAnswerSchema.safeParse({
+      answer: grounded.answer,
+      canAnswer: grounded.canAnswer,
+      usedKnowledgeIds: [],
+      abstainReason: grounded.abstainReason,
+    })
     if (!parsed.success) {
       logger.error('ai answer output validation failed', {
         error: parsed.error.flatten().fieldErrors,
@@ -132,12 +138,12 @@ export async function generateGroundedAnswer(
       }
     }
 
-    // Validate every returned source ID against IDs supplied to the model.
-    // Persist only validated source IDs.
-    const validKnowledgeIds = new Set(selected.map((k) => k.id))
-    const validatedUsedIds = parsed.data.usedKnowledgeIds.filter((id) =>
-      validKnowledgeIds.has(id)
-    )
+    // Map the model's knowledge indices to real ids, discarding anything out of
+    // range so only supplied knowledge can ever be persisted as a source.
+    const validatedUsedIds = grounded.usedKnowledgeIds
+      .map((value) => Number(value))
+      .filter((index) => Number.isInteger(index) && index >= 0 && index < selected.length)
+      .map((index) => selected[index].id)
 
     return {
       answer: parsed.data.answer,

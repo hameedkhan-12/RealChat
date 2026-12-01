@@ -5,6 +5,9 @@ const mockCreate = vi.fn()
 const mockFindUnique = vi.fn()
 const mockRateLimit = vi.fn().mockResolvedValue({ success: true })
 const mockVerifyTurnstile = vi.fn().mockResolvedValue(true)
+const { mockGetTurnstileConfig } = vi.hoisted(() => ({
+  mockGetTurnstileConfig: vi.fn(() => ({ secret: null, siteKey: null, enabled: false, misconfigured: false })),
+}))
 
 vi.mock('@/lib/prisma', () => ({
   client: {
@@ -18,7 +21,10 @@ vi.mock('@/lib/prisma', () => ({
   },
 }))
 vi.mock('@/lib/rate-limit', () => ({ rateLimit: mockRateLimit, getClientIp: () => '1.2.3.4' }))
-vi.mock('@/lib/widget-auth', () => ({ verifyTurnstile: mockVerifyTurnstile }))
+vi.mock('@/lib/widget-auth', () => ({
+  verifyTurnstile: mockVerifyTurnstile,
+  getTurnstileConfig: mockGetTurnstileConfig,
+}))
 vi.mock('@/lib/http', () => ({
   handle: (fn: any) => async (req: Request) => {
     try {
@@ -104,6 +110,7 @@ describe('widget session lifecycle', () => {
     mockFindUnique.mockResolvedValue({ id: 'domain-1' })
     vi.stubEnv('TURNSTILE_SECRET_KEY', 'secret')
     vi.stubEnv('NODE_ENV', 'production')
+    mockGetTurnstileConfig.mockReturnValue({ secret: 'secret', siteKey: 'site', enabled: true, misconfigured: false } as any)
     mockVerifyTurnstile.mockResolvedValue(false)
 
     const { POST } = await import('@/app/api/widget/session/route')
@@ -115,5 +122,63 @@ describe('widget session lifecycle', () => {
     const res = await POST(req)
     expect(res.status).toBe(403)
     vi.unstubAllEnvs()
+  })
+
+  it('returns 500 TURNSTILE_MISCONFIGURED when partially configured', async () => {
+    mockFindUnique.mockResolvedValue({ id: 'domain-1' })
+    mockGetTurnstileConfig.mockReturnValue({ secret: 's', siteKey: null, enabled: false, misconfigured: true } as any)
+    const { POST } = await import('@/app/api/widget/session/route')
+    const req = new Request('http://localhost/api/widget/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ key: 'abcdef1234567890abcdef1234567890abcdef12' }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(500)
+    const json = await res.json()
+    expect(json.error).toBe('TURNSTILE_MISCONFIGURED')
+  })
+
+  it('returns 200 without a token when Turnstile is disabled', async () => {
+    mockFindUnique.mockResolvedValue({ id: 'domain-1' })
+    mockCreate.mockResolvedValue({ id: 'room-1' })
+    mockGetTurnstileConfig.mockReturnValue({ secret: null, siteKey: null, enabled: false, misconfigured: false })
+    const { POST } = await import('@/app/api/widget/session/route')
+    const req = new Request('http://localhost/api/widget/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ key: 'abcdef1234567890abcdef1234567890abcdef12' }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(200)
+  })
+
+  it('returns 403 BOT_CHECK_FAILED for an invalid verification token when enabled', async () => {
+    mockFindUnique.mockResolvedValue({ id: 'domain-1' })
+    mockGetTurnstileConfig.mockReturnValue({ secret: 's', siteKey: 'k', enabled: true, misconfigured: false } as any)
+    mockVerifyTurnstile.mockResolvedValue(false)
+    const { POST } = await import('@/app/api/widget/session/route')
+    const req = new Request('http://localhost/api/widget/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ key: 'abcdef1234567890abcdef1234567890abcdef12', turnstileToken: 'bad' }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(403)
+  })
+
+  it('returns 200 for a valid verification token when enabled', async () => {
+    mockFindUnique.mockResolvedValue({ id: 'domain-1' })
+    mockCreate.mockResolvedValue({ id: 'room-1' })
+    mockGetTurnstileConfig.mockReturnValue({ secret: 's', siteKey: 'k', enabled: true, misconfigured: false } as any)
+    mockVerifyTurnstile.mockResolvedValue(true)
+    const { POST } = await import('@/app/api/widget/session/route')
+    const req = new Request('http://localhost/api/widget/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ key: 'abcdef1234567890abcdef1234567890abcdef12', turnstileToken: 'good' }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(200)
   })
 })

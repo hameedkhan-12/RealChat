@@ -1,10 +1,14 @@
 "use client"
 
-import { onGetEmbedConfig, onUpdateDomainSettings } from '@/actions/settings'
+import { onGetAllAccountDomains, onGetEmbedConfig, onUpdateDomainSettings } from '@/actions/settings'
 import InfoBar from '@/components/infobar'
 import React, { useEffect, useState } from 'react'
 
+type DomainOption = { id: string; name: string }
+
 const EmbedPage = () => {
+  const [domains, setDomains] = useState<DomainOption[]>([])
+  const [domainId, setDomainId] = useState('')
   const [config, setConfig] = useState<any>(null)
   const [allowedOrigins, setAllowedOrigins] = useState<string>('')
   const [timezone, setTimezone] = useState<string>('')
@@ -12,21 +16,48 @@ const EmbedPage = () => {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    onGetEmbedConfig('current-domain')
+    let cancelled = false
+    onGetAllAccountDomains()
       .then((res) => {
+        if (cancelled) return
+        const list = res?.domains ?? []
+        setDomains(list)
+        if (list.length > 0) setDomainId((prev) => prev || list[0].id)
+        else setLoading(false)
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!domainId) return
+    let cancelled = false
+    onGetEmbedConfig(domainId)
+      .then((res) => {
+        if (cancelled) return
         if (res?.ok) {
           setConfig((res.data as any))
           setAllowedOrigins(((res.data as any).allowedOrigins || []).join('\n'))
           setTimezone((res.data as any).timezone || 'UTC')
         }
       })
-      .finally(() => setLoading(false))
-  }, [])
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [domainId])
 
   const onSaveSettings = async () => {
+    if (!domainId) return
     setSaving(true)
     const origins = allowedOrigins.split('\n').map(o => o.trim()).filter(Boolean)
-    const res = await onUpdateDomainSettings('current-domain', origins, timezone)
+    const res = await onUpdateDomainSettings(domainId, origins, timezone)
     if (res?.ok) {
       setConfig((prev: any) => ({ ...prev, allowedOrigins: origins }))
       alert('Settings saved')
@@ -39,12 +70,29 @@ const EmbedPage = () => {
       <InfoBar />
       <div className="overflow-y-auto w-full chat-window flex-1 h-0">
         <div className="p-6">
-          <div className="mb-6">
-            <h1 className="text-xl font-bold">Embed</h1>
-            <p className="text-sm text-muted-foreground">Embed your chatbot widget on any website</p>
+          <div className="mb-6 flex items-end justify-between gap-4 flex-wrap">
+            <div>
+              <h1 className="text-xl font-bold">Embed</h1>
+              <p className="text-sm text-muted-foreground">Embed your chatbot widget on any website</p>
+            </div>
+            {domains.length > 0 && (
+              <select
+                value={domainId}
+                onChange={(e) => setDomainId(e.target.value)}
+                className="border rounded px-2 py-1.5 text-sm"
+              >
+                {domains.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           {loading ? (
             <p className="text-muted-foreground">Loading...</p>
+          ) : !domainId ? (
+            <p className="text-muted-foreground">Create a domain first to configure embedding.</p>
           ) : (
             <>
               <div className="mb-6">

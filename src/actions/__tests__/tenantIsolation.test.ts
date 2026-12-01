@@ -5,7 +5,7 @@ vi.mock('@/lib/prisma', () => {
     user: { findUnique: vi.fn(), create: vi.fn() },
     domain: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     domainMember: { findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn(), delete: vi.fn() },
-    chatRoom: { findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    chatRoom: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     chatMessage: { create: vi.fn(), findMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
     customer: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     customerResponses: { create: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn() },
@@ -70,11 +70,17 @@ describe('tenant isolation', () => {
         messages: [{ id: 'm1', senderType: 'VISITOR', message: 'hi', createdAt: new Date(), seen: false }],
       }
       ;(client.chatRoom.findUnique as any).mockResolvedValue(mockRoom)
+      ;(client.chatRoom.findFirst as any).mockResolvedValue(mockRoom)
       ;(client.domainMember.findUnique as any).mockResolvedValue({ id: 'm-1', domainId: 'domain-1', userId: 'user-1', role: 'OWNER' })
 
       const { onGetChatMessages } = await import('@/actions/conversation')
       const result = await onGetChatMessages('room-1')
       expect(result?.ok).toBe(true)
+      expect(client.chatRoom.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 'room-1', domainId: 'domain-1' }),
+        }),
+      )
     })
   })
 

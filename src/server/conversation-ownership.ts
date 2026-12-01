@@ -1,7 +1,10 @@
-import { Prisma } from '@prisma/client'
+import type { Prisma, ChatRoomStatus } from '@prisma/client'
 import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
+import { logger } from '@/lib/logger'
 import { getPusherServer, roomChannel, domainChannel } from '@/lib/pusher-server'
+
+export type DomainRole = 'OWNER' | 'AGENT'
 
 export class RoomNotFoundError extends HttpError {
   constructor() { super(404, 'ROOM_NOT_FOUND') }
@@ -19,171 +22,359 @@ export class NotConversationOwnerError extends HttpError {
   constructor() { super(403, 'NOT_CONVERSATION_OWNER') }
 }
 
+export class RoomNotClaimableError extends HttpError {
+  constructor() { super(409, 'ROOM_NOT_CLAIMABLE') }
+}
+
+/** Raised when a conditional ownership transition lost a race and the caller
+ *  should retry after re-reading the room. */
+export class ConversationConflictError extends HttpError {
+  constructor() { super(409, 'CONVERSATION_CONFLICT') }
+}
+
+/** Statuses an agent may claim. BOT conversations can be taken over directly;
+ *  WAITING_AGENT means the visitor explicitly asked for a human. CLOSED is
+ *  terminal and LIVE belongs to whoever already owns it. */
+const CLAIMABLE_STATUSES: ChatRoomStatus[] = ['BOT', 'WAITING_AGENT']
+
+const ROOM_SELECT = {
+  id: true,
+  domainId: true,
+  status: true,
+  assignedToUserId: true,
+  handoffRequestedAt: true,
+} as const
+
+const MESSAGE_SELECT = {
+  id: true,
+  message: true,
+  senderType: true,
+  senderUserId: true,
+  idempotencyKey: true,
+  createdAt: true,
+} as const
+
 /** Tenant-scoped room lookup. Missing room and wrong-tenant room both return
  *  ROOM_NOT_FOUND so callers cannot probe for another tenant's IDs. */
 export async function assertTenantRoom(roomId: string, domainId: string) {
   const room = await client.chatRoom.findFirst({
     where: { id: roomId, domainId },
-    select: { id: true, status: true, assignedToUserId: true, domainId: true },
+    select: ROOM_SELECT,
   })
   if (!room) throw new RoomNotFoundError()
   return room
 }
 
-async function publishRoomUpdated(roomId: string, domainId: string, status: string, assignedToUserId: string | null) {
+async function publishRoomUpdated(
+  roomId: string,
+  domainId: string,
+  status: string,
+  assignedToUserId: string | null,
+) {
   const pusher = getPusherServer()
   if (!pusher) return
-  try {
-    await pusher.trigger(roomChannel(roomId), 'room.updated', {
-      roomId, status, assignedToUserId,
-    })
-    await pusher.trigger(domainChannel(domainId), 'room.updated', {
-      roomId, status, assignedToUserId,
-    })
-  } catch {
-    // Pusher failure is non-fatal; DB is source of truth
+  const payload = {
+    roomId,
+    status,
+    assignedToUserId,
+    updatedAt: new Date().toISOString(),
+  }
+  // Publish to both channels independently: the room channel drives the open
+  // conversation view, the domain channel drives the inbox list. A failure on
+  // one must not suppress the other, and must never fail the committed write.
+  const results = await Promise.allSettled([
+    pusher.trigger(roomChannel(roomId), 'room.updated', payload),
+    pusher.trigger(domainChannel(domainId), 'room.updated', payload),
+  ])
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      logger.warn('pusher room.updated publish failed', { roomId, error: String(result.reason) })
+    }
   }
 }
 
-async function publishMessageCreated(roomId: string, messageId: string) {
+/** Publish an already-committed message. Callers must invoke this *after* the
+ *  database transaction commits; never inside a transaction.
+ *
+ *  The room channel updates the open transcript (dashboard + widget); the
+ *  domain channel updates the dashboard inbox ordering/last message. */
+export async function publishMessageCreated(roomId: string, messageId: string, domainId: string) {
   const pusher = getPusherServer()
   if (!pusher) return
-  try {
-    await pusher.trigger(roomChannel(roomId), 'message.created', { roomId, messageId })
-  } catch {
-    // non-fatal
+  const payload = { roomId, messageId }
+  const results = await Promise.allSettled([
+    pusher.trigger(roomChannel(roomId), 'message.created', payload),
+    pusher.trigger(domainChannel(domainId), 'message.created', payload),
+  ])
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      logger.warn('pusher message.created publish failed', { roomId, messageId, error: String(result.reason) })
+    }
   }
 }
 
-/** Widget session → BOT → WAITING_AGENT. Idempotent on repeated requests. */
+/** Widget session → BOT → WAITING_AGENT. Idempotent on repeated requests and
+ *  never assigns a human owner. */
 export async function requestHandoff(roomId: string, domainId: string) {
   const room = await assertTenantRoom(roomId, domainId)
 
   if (room.status === 'WAITING_AGENT') {
-    return { ok: true, chatRoomId: room.id, status: 'WAITING_AGENT' }
+    return { ok: true, chatRoomId: room.id, status: 'WAITING_AGENT' as const, transitioned: false }
   }
   if (room.status === 'CLOSED' || room.status === 'LIVE') {
-    throw new HttpError(409, 'ROOM_NOT_CLAIMABLE')
+    throw new RoomNotClaimableError()
   }
 
-  // Atomic claim: only change if room is BOT
+  // Atomic claim: only change if the room is still BOT and unassigned.
   const updated = await client.chatRoom.updateMany({
-    where: { id: roomId, domainId, status: 'BOT' },
-    data: { status: 'WAITING_AGENT', lastActivityAt: new Date() },
+    where: { id: roomId, domainId, status: 'BOT', assignedToUserId: null },
+    data: {
+      status: 'WAITING_AGENT',
+      handoffRequestedAt: new Date(),
+      lastActivityAt: new Date(),
+    },
   })
 
   if (updated.count === 0) {
-    // Race condition - room changed between checks
-    const freshRoom = await client.chatRoom.findFirst({ where: { id: roomId, domainId }, select: { status: true } })
-    return { ok: true, chatRoomId: room.id, status: freshRoom?.status ?? room.status }
+    // Lost a race. Report the actual state rather than claiming success.
+    const fresh = await client.chatRoom.findFirst({
+      where: { id: roomId, domainId },
+      select: { status: true },
+    })
+    if (!fresh) throw new RoomNotFoundError()
+    if (fresh.status === 'WAITING_AGENT') {
+      return { ok: true, chatRoomId: room.id, status: 'WAITING_AGENT' as const, transitioned: false }
+    }
+    throw new RoomNotClaimableError()
   }
 
   await publishRoomUpdated(roomId, domainId, 'WAITING_AGENT', null)
-  return { ok: true, chatRoomId: room.id, status: 'WAITING_AGENT' }
+  return { ok: true, chatRoomId: room.id, status: 'WAITING_AGENT' as const, transitioned: true }
 }
 
-/** Clerk agent → WAITING_AGENT → LIVE. Atomic conditional update.
- * Concurrent attempts: exactly one winner. */
+/** Clerk agent → BOT|WAITING_AGENT → LIVE. Atomic conditional update.
+ *  Concurrent attempts: exactly one winner. A LIVE conversation owned by
+ *  another agent is never silently overwritten. */
 export async function takeOverConversation(roomId: string, domainId: string, clerkUserId: string) {
-  const room = await assertTenantRoom(roomId, domainId)
-
-  if (room.status === 'LIVE' && room.assignedToUserId === clerkUserId) {
-    // Already owned by this agent - idempotent
-    return { ok: true, chatRoomId: room.id, status: 'LIVE', assignedToUserId: clerkUserId }
-  }
-  if (room.status === 'LIVE') {
-    throw new TakeoverConflictError()
-  }
-  if (room.status === 'CLOSED') {
-    throw new RoomClosedError()
-  }
-
   const updated = await client.chatRoom.updateMany({
-    where: { id: roomId, domainId, status: 'WAITING_AGENT', assignedToUserId: null },
+    where: {
+      id: roomId,
+      domainId,
+      status: { in: CLAIMABLE_STATUSES },
+      assignedToUserId: null,
+    },
     data: { status: 'LIVE', assignedToUserId: clerkUserId, lastActivityAt: new Date() },
   })
 
   if (updated.count === 0) {
+    const fresh = await client.chatRoom.findFirst({
+      where: { id: roomId, domainId },
+      select: ROOM_SELECT,
+    })
+    if (!fresh) throw new RoomNotFoundError()
+    if (fresh.status === 'CLOSED') throw new RoomClosedError()
+    if (fresh.status === 'LIVE' && fresh.assignedToUserId === clerkUserId) {
+      // Idempotent: this agent already owns the conversation.
+      return { ok: true, chatRoom: fresh, alreadyOwned: true }
+    }
     throw new TakeoverConflictError()
   }
 
+  // The conditional UPDATE above is the source of truth for the committed
+  // state, so we must not depend on a second read to build the response.
+  const chatRoom = {
+    id: roomId,
+    domainId,
+    status: 'LIVE' as const,
+    assignedToUserId: clerkUserId,
+    handoffRequestedAt: null,
+  }
   await publishRoomUpdated(roomId, domainId, 'LIVE', clerkUserId)
-  const fresh = await client.chatRoom.findFirst({ where: { id: roomId, domainId }, select: { id: true, status: true, assignedToUserId: true } })
-  return { ok: true, chatRoom: fresh }
+  return { ok: true, chatRoom, alreadyOwned: false }
 }
 
-/** Owner or explicit permission → LIVE/WAITING_AGENT → BOT */
-export async function returnConversationToBot(roomId: string, domainId: string, clerkUserId: string) {
+/** Owner, or an OWNER-role administrator, → LIVE/WAITING_AGENT → BOT.
+ *  Clears the human assignment. */
+export async function returnConversationToBot(
+  roomId: string,
+  domainId: string,
+  clerkUserId: string,
+  role: DomainRole,
+) {
   const room = await assertTenantRoom(roomId, domainId)
 
   if (room.status === 'BOT') {
-    return { ok: true, chatRoomId: room.id, status: 'BOT' }
+    return { ok: true, chatRoomId: room.id, status: 'BOT' as const }
+  }
+  if (room.status === 'CLOSED') throw new RoomClosedError()
+
+  if (
+    room.status === 'LIVE' &&
+    room.assignedToUserId &&
+    room.assignedToUserId !== clerkUserId &&
+    role !== 'OWNER'
+  ) {
+    throw new NotConversationOwnerError()
   }
 
+  // Include the observed owner in the predicate so a concurrent takeover
+  // cannot be undone by a stale request.
+  const where: Prisma.ChatRoomWhereInput = { id: roomId, domainId, status: room.status }
+  if (room.status === 'LIVE') where.assignedToUserId = room.assignedToUserId
+  else where.assignedToUserId = null
+
   const updated = await client.chatRoom.updateMany({
-    where: { id: roomId, domainId, status: { not: 'CLOSED' } },
-    data: { status: 'BOT', lastActivityAt: new Date(), assignedToUserId: null },
+    where,
+    data: {
+      status: 'BOT',
+      assignedToUserId: null,
+      handoffRequestedAt: null,
+      lastActivityAt: new Date(),
+    },
   })
 
   if (updated.count === 0) {
-    throw new RoomClosedError()
+    const fresh = await client.chatRoom.findFirst({
+      where: { id: roomId, domainId },
+      select: { id: true, status: true, assignedToUserId: true },
+    })
+    if (!fresh) throw new RoomNotFoundError()
+    if (fresh.status === 'BOT') return { ok: true, chatRoomId: room.id, status: 'BOT' as const }
+    if (fresh.status === 'CLOSED') throw new RoomClosedError()
+    if (
+      fresh.status === 'LIVE' &&
+      fresh.assignedToUserId !== clerkUserId &&
+      role !== 'OWNER'
+    ) {
+      throw new NotConversationOwnerError()
+    }
+    throw new ConversationConflictError()
   }
 
   await publishRoomUpdated(roomId, domainId, 'BOT', null)
-  return { ok: true, chatRoomId: room.id, status: 'BOT' }
+  return { ok: true, chatRoomId: room.id, status: 'BOT' as const }
 }
 
-/** Owner or explicit permission → CLOSED */
-export async function closeConversation(roomId: string, domainId: string, clerkUserId: string) {
+/** Owner, or an OWNER-role administrator, → CLOSED. Terminal. */
+export async function closeConversation(
+  roomId: string,
+  domainId: string,
+  clerkUserId: string,
+  role: DomainRole,
+) {
   const room = await assertTenantRoom(roomId, domainId)
 
   if (room.status === 'CLOSED') {
-    return { ok: true, chatRoomId: room.id, status: 'CLOSED' }
+    return { ok: true, chatRoomId: room.id, status: 'CLOSED' as const }
+  }
+  if (
+    room.status === 'LIVE' &&
+    room.assignedToUserId &&
+    room.assignedToUserId !== clerkUserId &&
+    role !== 'OWNER'
+  ) {
+    throw new NotConversationOwnerError()
   }
 
+  const where: Prisma.ChatRoomWhereInput = { id: roomId, domainId, status: room.status }
+  if (room.status === 'LIVE') where.assignedToUserId = room.assignedToUserId
+  else where.assignedToUserId = null
+
   const updated = await client.chatRoom.updateMany({
-    where: { id: roomId, domainId, status: { not: 'CLOSED' } },
-    data: { status: 'CLOSED', lastActivityAt: new Date(), assignedToUserId: null },
+    where,
+    data: { status: 'CLOSED', assignedToUserId: null, lastActivityAt: new Date() },
   })
 
   if (updated.count === 0) {
-    throw new RoomClosedError()
+    const fresh = await client.chatRoom.findFirst({
+      where: { id: roomId, domainId },
+      select: { id: true, status: true, assignedToUserId: true },
+    })
+    if (!fresh) throw new RoomNotFoundError()
+    if (fresh.status === 'CLOSED') {
+      return { ok: true, chatRoomId: room.id, status: 'CLOSED' as const }
+    }
+    if (
+      fresh.status === 'LIVE' &&
+      fresh.assignedToUserId !== clerkUserId &&
+      role !== 'OWNER'
+    ) {
+      throw new NotConversationOwnerError()
+    }
+    throw new ConversationConflictError()
   }
 
   await publishRoomUpdated(roomId, domainId, 'CLOSED', null)
-  return { ok: true, chatRoomId: room.id, status: 'CLOSED' }
+  return { ok: true, chatRoomId: room.id, status: 'CLOSED' as const }
 }
 
-/** Verify an assigned agent can reply to a LIVE conversation. Atomic check
- *  (room + insert happen inside one transaction in the caller). */
-export async function assertCanAgentReply(roomId: string, domainId: string, clerkUserId: string) {
-  const room = await client.chatRoom.findFirst({
-    where: { id: roomId, domainId, status: 'LIVE', assignedToUserId: clerkUserId },
-    select: { id: true },
-  })
-  if (!room) throw new NotConversationOwnerError()
-  return room
+type LockedRoom = {
+  id: string
+  domainId: string
+  status: ChatRoomStatus
+  assignedToUserId: string | null
 }
 
-/** Create an agent message inside a transaction with ownership lock.
- * Prevents ownership changing between check and insert. */
-export async function createAgentMessage(tx: Prisma.TransactionClient, roomId: string, clerkUserId: string, content: string) {
-  const room = await tx.chatRoom.findFirst({
-    where: { id: roomId, status: 'LIVE', assignedToUserId: clerkUserId },
-    select: { id: true },
-  })
-  if (!room) throw new NotConversationOwnerError()
+/** Lock the room row for the duration of the surrounding transaction.
+ *  This is what makes "verify ownership then insert" atomic: concurrent
+ *  ownership transitions block on this row until the message commits. */
+async function lockRoom(tx: Prisma.TransactionClient, roomId: string): Promise<LockedRoom | null> {
+  const rows = await tx.$queryRaw<LockedRoom[]>`
+    SELECT "id", "domainId", "status", "assignedToUserId"
+    FROM "ChatRoom"
+    WHERE "id" = ${roomId}::uuid
+    FOR UPDATE
+  `
+  return rows[0] ?? null
+}
+
+export type CreateAgentMessageInput = {
+  roomId: string
+  domainId: string
+  clerkUserId: string
+  content: string
+  idempotencyKey?: string
+}
+
+/** Create an agent message inside a transaction while holding a row lock on
+ *  the conversation. Ownership, status, tenant and message insert are one
+ *  atomic unit. Publication happens in the caller after commit. */
+export async function createAgentMessage(
+  tx: Prisma.TransactionClient,
+  input: CreateAgentMessageInput,
+) {
+  const room = await lockRoom(tx, input.roomId)
+  if (!room || room.domainId !== input.domainId) throw new RoomNotFoundError()
+  if (room.status === 'CLOSED') throw new RoomClosedError()
+  if (room.status !== 'LIVE' || room.assignedToUserId !== input.clerkUserId) {
+    throw new NotConversationOwnerError()
+  }
+
+  // Because every agent message locks the same room row, a retry with the same
+  // idempotency key is serialized behind the original insert and sees it here.
+  if (input.idempotencyKey) {
+    const existing = await tx.chatMessage.findFirst({
+      where: { chatRoomId: input.roomId, idempotencyKey: input.idempotencyKey },
+      select: MESSAGE_SELECT,
+    })
+    if (existing) return existing
+  }
 
   const message = await tx.chatMessage.create({
-    data: { chatRoomId: roomId, message: content, senderType: 'AGENT', senderUserId: clerkUserId },
-    select: { id: true, message: true, senderType: true, createdAt: true },
+    data: {
+      chatRoomId: input.roomId,
+      message: input.content,
+      senderType: 'AGENT',
+      senderUserId: input.clerkUserId,
+      idempotencyKey: input.idempotencyKey ?? null,
+    },
+    select: MESSAGE_SELECT,
   })
 
   await tx.chatRoom.update({
-    where: { id: roomId },
+    where: { id: input.roomId },
     data: { lastActivityAt: new Date() },
   })
 
-  await publishMessageCreated(roomId, message.id)
   return message
 }

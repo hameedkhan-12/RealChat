@@ -1,5 +1,15 @@
 import { beforeAll, vi } from 'vitest'
 
+// The concurrency tests intentionally hold a row lock in one transaction while
+// another request tries to acquire it. Prisma's default pool can be as small as
+// one connection on serverless Postgres, which would deadlock those tests (and
+// is not representative of the production pool). Give the test client a small
+// but real pool.
+if (process.env.DATABASE_URL && !/[?&]connection_limit=/.test(process.env.DATABASE_URL)) {
+  const separator = process.env.DATABASE_URL.includes('?') ? '&' : '?'
+  process.env.DATABASE_URL = `${process.env.DATABASE_URL}${separator}connection_limit=10&pool_timeout=20`
+}
+
 // Avoid real rate-limit backend and email side effects in integration tests.
 vi.mock('@/lib/rate-limit', () => ({
   rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 9 }),

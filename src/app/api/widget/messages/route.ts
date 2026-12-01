@@ -6,7 +6,7 @@ import { requireWidgetSession } from '@/lib/widget-auth'
 
 export const GET = handle(async (req: Request) => {
   const { room } = await requireWidgetSession(req)
-  const rl = await rateLimit(`msgs:room:${room.id}`, 60, 60)
+  const rl = await rateLimit(`msgs:room:${room.id}`, 60, 60, true)
   if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
 
   // Closed conversations cannot receive new messages or be fetched

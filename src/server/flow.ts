@@ -16,9 +16,16 @@ export type FlowStep = {
 
 export type FlowAnswer = string | string[] | number | boolean | null | undefined
 
-export type FlowResult =
-  | { kind: 'step'; step: FlowStep }
-  | { kind: 'complete'; step?: FlowStep }
+export type FlowAdvanceResult = {
+  kind: 'step' | 'complete'
+  /** The step that was just answered (null when no answer was processed). */
+  answeredStep: FlowStep | null
+  /** The step the visitor should see next (null when complete). */
+  nextStep: FlowStep | null
+  completed: boolean
+  /** Backwards-compatible alias for nextStep. */
+  step?: FlowStep
+}
 
 function normalizeStep(s: { id: string; key: string; type: string; prompt: string; options: any; required: boolean; mapsTo: string }): FlowStep {
   return {
@@ -72,24 +79,28 @@ export async function advanceFlow(
   domainId: string,
   currentStepKey: string | null,
   answer?: FlowAnswer
-): Promise<FlowResult> {
+): Promise<FlowAdvanceResult> {
   const steps = await tx.flowStep.findMany({
     where: { domainId, isActive: true },
     orderBy: { position: 'asc' },
     select: { id: true, key: true, type: true, prompt: true, options: true, required: true, mapsTo: true },
   })
 
-  if (steps.length === 0) return { kind: 'complete' }
+  if (steps.length === 0) {
+    return { kind: 'complete', answeredStep: null, nextStep: null, completed: true }
+  }
 
   const normalized = steps.map(normalizeStep)
 
   // No current step -> start at first step
   if (!currentStepKey) {
-    return { kind: 'step', step: normalized[0] }
+    return { kind: 'step', answeredStep: null, nextStep: normalized[0], completed: false, step: normalized[0] }
   }
 
   const currentIndex = normalized.findIndex((s) => s.key === currentStepKey)
-  if (currentIndex === -1) return { kind: 'step', step: normalized[0] }
+  if (currentIndex === -1) {
+    return { kind: 'step', answeredStep: null, nextStep: normalized[0], completed: false, step: normalized[0] }
+  }
 
   const current = normalized[currentIndex]
 
@@ -97,16 +108,18 @@ export async function advanceFlow(
   if (answer === undefined || answer === null) {
     if (!current.required) {
       const nextKey = normalized[currentIndex + 1]?.key ?? null
-      if (!nextKey) return { kind: 'complete' }
-      const nextStep = normalized.find((s: FlowStep) => s.key === nextKey)
-      return nextStep ? { kind: 'step', step: nextStep } : { kind: 'complete' }
+      if (!nextKey) {
+        return { kind: 'complete', answeredStep: current, nextStep: null, completed: true }
+      }
+      const nextStep = normalized.find((s: FlowStep) => s.key === nextKey) ?? null
+      return { kind: 'step', answeredStep: current, nextStep, completed: false, step: nextStep ?? undefined }
     }
-    return { kind: 'step', step: current }
+    return { kind: 'step', answeredStep: null, nextStep: current, completed: false, step: current }
   }
 
   // Validate the provided answer
   if (!isValidAnswer(current.type, answer, current.options)) {
-    return { kind: 'step', step: current }
+    return { kind: 'step', answeredStep: null, nextStep: current, completed: false, step: current }
   }
 
   // Determine next step
@@ -118,9 +131,14 @@ export async function advanceFlow(
     nextKey = normalized[currentIndex + 1]?.key ?? null
   }
 
-  if (!nextKey) return { kind: 'complete' }
-  const nextStep = normalized.find((s: FlowStep) => s.key === nextKey)
-  return nextStep ? { kind: 'step', step: nextStep } : { kind: 'complete' }
+  if (!nextKey) {
+    return { kind: 'complete', answeredStep: current, nextStep: null, completed: true }
+  }
+  const nextStep = normalized.find((s: FlowStep) => s.key === nextKey) ?? null
+  if (!nextStep) {
+    return { kind: 'complete', answeredStep: current, nextStep: null, completed: true }
+  }
+  return { kind: 'step', answeredStep: current, nextStep, completed: false, step: nextStep }
 }
 
 export async function getFlowSteps(domainId: string): Promise<FlowStep[]> {

@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { currentUser } from '@clerk/nextjs/server'
-import { client } from '@/lib/prisma'
 import { POST as takeover } from '@/app/api/agent/takeover/route'
 import { uid, seedDomain, seedUser, seedDomainMember, seedCustomer, seedRoom, cleanup, getRoom } from './seed'
 
@@ -49,7 +48,7 @@ describe('agent takeover (real PostgreSQL)', () => {
     expect(fresh?.assignedToUserId).toBe(user.id)
   })
 
-  it('agent cannot claim a BOT conversation directly', async () => {
+  it('authorized agent can take over a BOT conversation', async () => {
     const domain = await seedDomain()
     const { user, clerkId } = await seedAgent(domain.id)
     const customer = await seedCustomer({ domainId: domain.id })
@@ -57,15 +56,39 @@ describe('agent takeover (real PostgreSQL)', () => {
 
     setClerk(clerkId)
     const res = await takeover(makeReq(domain.id, room.id))
-    expect(res.status).toBe(409)
+    expect(res.status).toBe(200)
+
     const fresh = await getRoom(room.id)
-    expect(fresh?.status).toBe('BOT')
-    expect(fresh?.assignedToUserId).toBeNull()
+    expect(fresh?.status).toBe('LIVE')
+    expect(fresh?.assignedToUserId).toBe(user.id)
+  })
+
+  it('a second agent cannot steal a LIVE conversation', async () => {
+    const domain = await seedDomain()
+    const { user: owner } = await seedAgent(domain.id)
+    const { clerkId: clerkIdB } = await seedAgent(domain.id)
+    const customer = await seedCustomer({ domainId: domain.id })
+    const room = await seedRoom({
+      id: uid(),
+      domainId: domain.id,
+      customerId: customer.id,
+      status: 'LIVE',
+      assignedToUserId: owner.id,
+    })
+
+    setClerk(clerkIdB)
+    const res = await takeover(makeReq(domain.id, room.id))
+    expect(res.status).toBe(409)
+    const json = await res.json()
+    expect(json.error).toBe('TAKEOVER_CONFLICT')
+
+    const fresh = await getRoom(room.id)
+    expect(fresh?.assignedToUserId).toBe(owner.id)
   })
 
   it('agent cannot claim a closed conversation', async () => {
     const domain = await seedDomain()
-    const { user, clerkId } = await seedAgent(domain.id)
+    const { clerkId } = await seedAgent(domain.id)
     const customer = await seedCustomer({ domainId: domain.id })
     const room = await seedRoom({ id: uid(), domainId: domain.id, customerId: customer.id, status: 'CLOSED' })
 
@@ -77,7 +100,7 @@ describe('agent takeover (real PostgreSQL)', () => {
   it('agent from another tenant is rejected', async () => {
     const domainA = await seedDomain()
     const domainB = await seedDomain()
-    const { user, clerkId } = await seedAgent(domainA.id)
+    const { clerkId } = await seedAgent(domainA.id)
     const customer = await seedCustomer({ domainId: domainB.id })
     const room = await seedRoom({ id: uid(), domainId: domainB.id, customerId: customer.id, status: 'WAITING_AGENT' })
 
@@ -129,3 +152,4 @@ describe('agent takeover (real PostgreSQL)', () => {
     expect(fresh?.assignedToUserId).not.toBeNull()
   })
 })
+

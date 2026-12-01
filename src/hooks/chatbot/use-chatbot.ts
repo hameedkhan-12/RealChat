@@ -5,7 +5,7 @@ import type { ChatMessageType } from '@/schemas/conversation.schema'
 import { WidgetConfigSchema } from '@/lib/validation'
 import type { WidgetConfigResponse } from '@/lib/validation'
 import Pusher from 'pusher-js'
-import { CHANNEL, type MessageCreatedEvent } from '@/lib/conversation-events'
+import { CHANNEL, type MessageCreatedEvent, type RoomUpdatedEvent } from '@/lib/conversation-events'
 import { widgetStorageKey } from '@/lib/widget-storage'
 
 type Brand = WidgetConfigResponse['brand']
@@ -17,6 +17,22 @@ type UseChatBotOptions = {
   pageUrl?: string
   utm?: Record<string, string>
   locale?: 'en' | 'ar'
+}
+
+export type BookingSlotView = {
+  /** UTC ISO timestamp used when creating the booking. */
+  start: string
+  end: string
+  /** Local labels in the tenant's timezone, for display only. */
+  startLocal: string
+  endLocal: string
+  dateLocal: string
+}
+
+export type BookingConfirmedView = {
+  dateLocal: string
+  startLocal: string
+  timezone: string
 }
 
 type UseChatBotReturn = {
@@ -37,6 +53,7 @@ type UseChatBotReturn = {
   chatRoomId: string | undefined
   consentGiven: boolean
   consentPending: boolean
+  currentStepKey: string | null
   setConsentGiven: (v: boolean) => void
   requestHandoff: () => void
   status: ChatStatus
@@ -53,6 +70,18 @@ type UseChatBotReturn = {
   retrySession: () => void
   flow: any[]
   locale: string
+  realtimeConnected: boolean
+  bookingOpen: boolean
+  bookingLoading: boolean
+  bookingError: string | null
+  bookingSlots: BookingSlotView[]
+  bookingSelected: BookingSlotView | null
+  bookingSubmitting: boolean
+  bookingConfirmed: BookingConfirmedView | null
+  openBooking: () => void
+  closeBooking: () => void
+  selectBookingSlot: (slot: BookingSlotView | null) => void
+  submitBooking: (input: { name: string; email: string; phone?: string }) => Promise<void>
 }
 
 type SessionRestorePayload = {
@@ -61,6 +90,51 @@ type SessionRestorePayload = {
   consentGiven?: boolean
   status?: ChatStatus
   currentStepKey?: string | null
+}
+
+type ServerMessage = {
+  id: string
+  role?: string
+  senderType?: string
+  content: string
+  createdAt?: string
+}
+
+/** Merge authoritative server messages into the local list by id.
+ *  - Existing server messages are updated in place (order preserved).
+ *  - New server messages are appended.
+ *  - An optimistic visitor bubble (no id) is dropped once the persisted copy
+ *    with the same content arrives, so an event + HTTP response cannot create
+ *    a duplicate. */
+function mergeServerMessages(previous: ChatMessageType[], incoming: ServerMessage[]): ChatMessageType[] {
+  const normalized = incoming
+    .filter((m) => m && m.id)
+    .map((m) => ({
+      id: m.id,
+      // `GET /api/widget/messages` returns `role`; the POST response returns
+      // `senderType`. Accept both so a visitor bubble is never rendered as bot.
+      role:
+        m.role === 'user' || m.senderType === 'VISITOR'
+          ? ('user' as const)
+          : ('assistant' as const),
+      content: m.content,
+      createdAt: m.createdAt,
+    }))
+
+  const byId = new Map(normalized.map((m) => [m.id!, m]))
+  const serverUserContents = new Set(
+    normalized.filter((m) => m.role === 'user').map((m) => m.content),
+  )
+
+  const next = previous
+    .filter((m) => !(m.role === 'user' && !m.id && serverUserContents.has(m.content)))
+    .map((m) => (m.id && byId.has(m.id) ? { ...m, ...byId.get(m.id)! } : m))
+
+  const existingIds = new Set(next.map((m) => m.id).filter(Boolean) as string[])
+  for (const message of normalized) {
+    if (!existingIds.has(message.id!)) next.push(message)
+  }
+  return next
 }
 
 export const useChatBot = ({
@@ -85,6 +159,15 @@ export const useChatBot = ({
   const [currentStepKey, setCurrentStepKey] = useState<string | null>(null)
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0)
+  const [realtimeConnected, setRealtimeConnected] = useState(false)
+  const handoffRequestedRef = useRef(false)
+  const [bookingOpen, setBookingOpen] = useState(false)
+  const [bookingLoading, setBookingLoading] = useState(false)
+  const [bookingError, setBookingError] = useState<string | null>(null)
+  const [bookingSlots, setBookingSlots] = useState<BookingSlotView[]>([])
+  const [bookingSelected, setBookingSelected] = useState<BookingSlotView | null>(null)
+  const [bookingSubmitting, setBookingSubmitting] = useState(false)
+  const [bookingConfirmed, setBookingConfirmed] = useState<BookingConfirmedView | null>(null)
 
   // Guards session creation. `sessionReadyRef` is set as soon as a session is
   // restored or created so re-renders (including React StrictMode) cannot
@@ -163,6 +246,7 @@ export const useChatBot = ({
 
       const tokenKey = widgetStorageKey(publicKey, 'session_token')
       const roomKey = widgetStorageKey(publicKey, 'chat_room_id')
+      const idempotencyStorageKey = widgetStorageKey(publicKey, 'init_idempotency_key')
       let restored = false
 
       // Restore first: a stored token is only trusted after the server
@@ -186,16 +270,40 @@ export const useChatBot = ({
               setCurrentStepKey(data.currentStepKey ?? null)
               if (typeof window !== 'undefined') {
                 window.localStorage.setItem(roomKey, data.chatRoomId)
+                window.localStorage.removeItem(idempotencyStorageKey)
               }
+            } else {
+              // Malformed restore payload: clear and create a new session.
+              if (typeof window !== 'undefined') {
+                window.localStorage.removeItem(tokenKey)
+                window.localStorage.removeItem(roomKey)
+              }
+            }
+          } else if (res.status === 429 || res.status >= 500) {
+            // Temporary failure: preserve the token and allow retry without
+            // creating a new session.
+            setError(
+              res.status === 429
+                ? 'Too many requests. Please retry.'
+                : 'Unable to restore session. Please retry.'
+            )
+            setLoading(false)
+            initLockRef.current = false
+            return
+          } else {
+            // 401 invalid/expired, 409 closed conversation, or other 4xx:
+            // clear the stale token and follow the new-session path.
+            if (typeof window !== 'undefined') {
+              window.localStorage.removeItem(tokenKey)
+              window.localStorage.removeItem(roomKey)
             }
           }
         } catch {
-          // Fall through to create a new session.
-        }
-
-        if (!restored && typeof window !== 'undefined') {
-          window.localStorage.removeItem(tokenKey)
-          window.localStorage.removeItem(roomKey)
+          // Network failure: preserve the token and allow retry.
+          setError('Network error. Please retry.')
+          setLoading(false)
+          initLockRef.current = false
+          return
         }
       }
 
@@ -212,12 +320,23 @@ export const useChatBot = ({
         return
       }
 
+      let idempotencyKey: string | undefined
+      if (typeof window !== 'undefined') {
+        const stored = window.localStorage.getItem(idempotencyStorageKey)
+        if (stored) idempotencyKey = stored
+        else {
+          idempotencyKey = crypto.randomUUID()
+          window.localStorage.setItem(idempotencyStorageKey, idempotencyKey)
+        }
+      }
+
       try {
         const body: Record<string, unknown> = { key: publicKey }
         if (token) body.turnstileToken = token
         if (pageUrl) body.pageUrl = pageUrl
         if (utmJson) body.utm = JSON.parse(utmJson)
         if (requestedLocale) body.locale = requestedLocale
+        if (idempotencyKey) body.idempotencyKey = idempotencyKey
 
         const res = await fetch('/api/widget/session', {
           method: 'POST',
@@ -248,6 +367,7 @@ export const useChatBot = ({
         if (typeof window !== 'undefined') {
           window.localStorage.setItem(tokenKey, data.sessionToken)
           window.localStorage.setItem(roomKey, data.chatRoomId)
+          window.localStorage.removeItem(idempotencyStorageKey)
         }
       } catch {
         setError('Unable to start session')
@@ -302,17 +422,15 @@ export const useChatBot = ({
         const res = await fetch('/api/widget/messages', {
           headers: { Authorization: `Bearer ${sessionToken}` },
         })
+        if (res.status === 409 && !cancelled) {
+          setStatus('CLOSED')
+          return
+        }
         if (res.ok) {
           const data = await res.json()
           if (data.ok && data.messages && !cancelled) {
-            setOnChats(
-              data.messages.map((m: any) => ({
-                id: m.id,
-                role: m.role,
-                content: m.content,
-                createdAt: m.createdAt,
-              }))
-            )
+            if (data.status) setStatus(data.status)
+            setOnChats((prev) => mergeServerMessages(prev, data.messages))
           }
         }
       } catch {
@@ -326,8 +444,39 @@ export const useChatBot = ({
   }, [chatRoomId, sessionToken])
 
   /* ----------------------------------------------------------------
-   * 4. Subscribe to the room channel. Pusher auth must receive the
+   * 4. Reconcile local state from PostgreSQL. Pusher events are only
+   * notifications; the persisted messages/status are authoritative.
+   * ---------------------------------------------------------------- */
+  const reconcileFromServer = useCallback(async () => {
+    if (!sessionToken) return
+    try {
+      const res = await fetch('/api/widget/messages', {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      })
+      if (!res.ok) {
+        // A closed conversation cannot be read through this endpoint, but the
+        // visitor still needs to see the terminal state.
+        if (res.status === 409) setStatus('CLOSED')
+        return
+      }
+      const data = (await res.json().catch(() => null)) as
+        | (SessionRestorePayload & { messages?: ServerMessage[] })
+        | null
+      if (!data?.ok) return
+      if (data.status) setStatus(data.status)
+      if (Array.isArray(data.messages)) {
+        setOnChats((prev) => mergeServerMessages(prev, data.messages!))
+      }
+    } catch {
+      // Non-fatal; the message is persisted in the DB and will appear on the
+      // next successful reconcile/reconnect.
+    }
+  }, [sessionToken])
+
+  /* ----------------------------------------------------------------
+   * 5. Subscribe to the room channel. Pusher auth must receive the
    * visitor's bearer token or the server rejects the subscription.
+   * The token is sent in the Authorization header, never a query param.
    * ---------------------------------------------------------------- */
   useEffect(() => {
     const key = process.env.NEXT_PUBLIC_PUSHER_KEY
@@ -348,48 +497,51 @@ export const useChatBot = ({
     const roomCh = CHANNEL.room(chatRoomId)
     const channel = pusher.subscribe(roomCh)
 
-    const pendingMessageIds = new Set<string>()
+    const seenMessageIds = new Set<string>()
 
-    channel.bind('message.created', async (data: MessageCreatedEvent) => {
+    const onMessageCreated = (data: MessageCreatedEvent) => {
       if (data.roomId !== chatRoomId) return
-      if (pendingMessageIds.has(data.messageId)) return
-      pendingMessageIds.add(data.messageId)
+      // The same message can arrive on both the room and domain channel; only
+      // reconcile once per id.
+      if (seenMessageIds.has(data.messageId)) return
+      seenMessageIds.add(data.messageId)
+      void reconcileFromServer()
+    }
 
-      try {
-        const res = await fetch('/api/widget/messages', {
-          headers: { Authorization: `Bearer ${sessionToken}` },
-        })
-        if (!res.ok) return
-        const data2 = await res.json()
-        const items = data2?.messages ?? data2?.items ?? []
-        const newItem = items.find((m: any) => m.id === data.messageId)
-        if (!newItem) return
-
-        setOnChats((prev) => {
-          if (prev.some((m) => m.id === newItem.id)) return prev
-          return [
-            ...prev,
-            {
-              id: newItem.id,
-              role: newItem.role === 'user' ? 'user' : 'assistant',
-              content: newItem.content,
-              createdAt: newItem.createdAt,
-            },
-          ]
-        })
-      } catch {
-        // Non-fatal; message is persisted in the DB
+    const onRoomUpdated = (data: RoomUpdatedEvent) => {
+      if (data.roomId !== chatRoomId) return
+      if (data.status) {
+        setStatus(data.status)
+        if (data.status === 'BOT') handoffRequestedRef.current = false
       }
-    })
+      // Closed rooms cannot be read through the messages endpoint; the event
+      // status is enough to disable the composer. For all other transitions
+      // refetch the authoritative state.
+      if (data.status !== 'CLOSED') void reconcileFromServer()
+    }
 
-    pusher.connection.bind('connected', () => {})
-    pusher.connection.bind('disconnected', () => {})
+    const onConnected = () => {
+      setRealtimeConnected(true)
+      // Events missed while disconnected are not replayed; reconcile instead.
+      void reconcileFromServer()
+    }
+    const onDisconnected = () => setRealtimeConnected(false)
+
+    channel.bind('message.created', onMessageCreated)
+    channel.bind('room.updated', onRoomUpdated)
+    pusher.connection.bind('connected', onConnected)
+    pusher.connection.bind('disconnected', onDisconnected)
+    pusher.connection.bind('unavailable', onDisconnected)
 
     return () => {
-      channel.unbind()
+      channel.unbind('message.created', onMessageCreated)
+      channel.unbind('room.updated', onRoomUpdated)
+      pusher.connection.unbind('connected', onConnected)
+      pusher.connection.unbind('disconnected', onDisconnected)
+      pusher.connection.unbind('unavailable', onDisconnected)
       pusher.disconnect()
     }
-  }, [chatRoomId, sessionToken])
+  }, [chatRoomId, sessionToken, reconcileFromServer])
 
   const notifyResize = useCallback(() => {
     if (typeof window === 'undefined' || !window.parent || window.parent === window) return
@@ -409,7 +561,7 @@ export const useChatBot = ({
 
   const sendMessage = useCallback(
     async (text: string, answer?: string | null) => {
-      if (!sessionToken) return
+      if (!sessionToken || status === 'CLOSED') return
       const stepKey = currentStepKey ?? ''
       const answerValue = answer ?? text
       const idempotencyKey = crypto.randomUUID()
@@ -444,11 +596,28 @@ export const useChatBot = ({
 
         if (data.currentStep) {
           setCurrentStepKey(data.currentStep.key)
-          const botMsg: ChatMessageType = { role: 'assistant', content: data.currentStep.question }
-          setOnChats((prev) => [...prev, botMsg])
+          // Attach the persisted id so the matching Pusher event updates this
+          // bubble instead of appending a duplicate.
+          const serverBotId = Array.isArray(data.messages) ? data.messages[0]?.id : undefined
+          const botMsg: ChatMessageType = {
+            id: serverBotId,
+            role: 'assistant',
+            content: data.currentStep.question,
+            options: Array.isArray(data.currentStep.options) ? data.currentStep.options : [],
+          }
+          setOnChats((prev) => {
+            const index = botMsg.id ? prev.findIndex((m) => m.id === botMsg.id) : -1
+            if (index >= 0) {
+              const next = [...prev]
+              next[index] = { ...next[index], ...botMsg }
+              return next
+            }
+            return [...prev, botMsg]
+          })
         }
         if (data.flowCompleted) {
-          setStatus('CLOSED')
+          setCurrentStepKey(null)
+          setStatus('BOT')
           const actionsMsg: ChatMessageType = {
             role: 'assistant',
             content: 'Thank you! How would you like to proceed?',
@@ -463,7 +632,7 @@ export const useChatBot = ({
         setError('Failed to send message')
       }
     },
-    [sessionToken, currentStepKey]
+    [sessionToken, currentStepKey, status]
   )
 
   const handleSendMessage = async (values: { content?: string }) => {
@@ -473,8 +642,113 @@ export const useChatBot = ({
   const onSelectOption = async (option: string) => {
     await sendMessage(option)
   }
-  const onBookSlot = async (_dateStr: string, _slotTime: string) => {
-    /* booking handled by manage page */
+  const openBooking = async () => {
+    setBookingOpen(true)
+    setBookingError(null)
+    setBookingConfirmed(null)
+    setBookingSelected(null)
+    setBookingSlots([])
+    if (!sessionToken) {
+      setBookingError('The chat session is still starting. Please try again in a moment.')
+      return
+    }
+    setBookingLoading(true)
+    try {
+      const from = new Date().toISOString()
+      const to = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString()
+      const res = await fetch(
+        `/api/widget/availability?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+        { headers: { Authorization: `Bearer ${sessionToken}` } },
+      )
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok) {
+        setBookingError(
+          data?.error === 'RATE_LIMITED'
+            ? 'Too many requests. Please try again in a minute.'
+            : 'Could not load available times.',
+        )
+        return
+      }
+      setBookingSlots(Array.isArray(data.slots) ? data.slots : [])
+    } catch {
+      setBookingError('Could not load available times.')
+    } finally {
+      setBookingLoading(false)
+    }
+  }
+
+  const closeBooking = () => {
+    setBookingOpen(false)
+    setBookingError(null)
+    setBookingSelected(null)
+    setBookingConfirmed(null)
+    setBookingSubmitting(false)
+  }
+
+  const selectBookingSlot = (slot: BookingSlotView | null) => {
+    setBookingError(null)
+    setBookingSelected(slot)
+  }
+
+  const submitBooking = async (input: { name: string; email: string; phone?: string }) => {
+    if (!sessionToken || !bookingSelected || bookingSubmitting) return
+    const slot = bookingSelected
+    setBookingSubmitting(true)
+    setBookingError(null)
+    let visitorTimezone: string | undefined
+    try {
+      visitorTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    } catch {
+      // timezone is optional; the server falls back to the tenant/server timezone
+    }
+    try {
+      const res = await fetch('/api/widget/booking', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          startsAt: slot.start,
+          name: input.name,
+          email: input.email,
+          phone: input.phone || undefined,
+          visitorTimezone,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok) {
+        const code = data?.error
+        setBookingError(
+          code === 'SLOT_UNAVAILABLE' || code === 'INVALID_DURATION'
+            ? 'That time is no longer available. Please pick another slot.'
+            : code === 'RATE_LIMITED'
+              ? 'Too many booking attempts. Please wait a moment.'
+              : code === 'MIN_NOTICE_REQUIRED'
+                ? 'That slot is too soon. Please pick a later time.'
+                : 'Could not confirm the booking. Please try again.',
+        )
+        return
+      }
+      setBookingConfirmed({
+        dateLocal: slot.dateLocal,
+        startLocal: slot.startLocal,
+        timezone: config?.domain.timezone ?? '',
+      })
+      setBookingSelected(null)
+      setOnChats((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: `Booked for ${slot.dateLocal} at ${slot.startLocal}. A confirmation email is on its way.`,
+        },
+      ])
+    } catch {
+      setBookingError('Could not confirm the booking. Please try again.')
+    } finally {
+      setBookingSubmitting(false)
+    }
+  }
+
+  const onBookSlot = () => {
+    void openBooking()
   }
   const onRestartChat = () => {
     if (currentBot) setOnChats(buildInitialMessages(currentBot))
@@ -482,7 +756,7 @@ export const useChatBot = ({
 
   const sendQuestion = useCallback(
     async (content: string) => {
-      if (!sessionToken) return
+      if (!sessionToken || status === 'CLOSED') return
       const userMsg: ChatMessageType = { role: 'user', content }
       setOnChats((prev) => [...prev, userMsg])
       setOnAiTyping(true)
@@ -505,12 +779,16 @@ export const useChatBot = ({
           setError('Failed to send question')
           return
         }
-        data.messages?.forEach((m: any) => {
-          setOnChats((prev) => [
-            ...prev,
-            { id: m.id, role: m.role, content: m.content, createdAt: m.createdAt },
-          ])
-        })
+        // Remove the optimistic bubble and merge the authoritative messages
+        // (visitor + bot) by id. A Pusher event that arrived first is updated,
+        // not duplicated.
+        const incoming = Array.isArray(data.messages) ? data.messages : []
+        setOnChats((prev) =>
+          mergeServerMessages(
+            prev.filter((m) => m !== userMsg),
+            incoming,
+          ),
+        )
         if (data.flowCompleted) {
           setStatus('CLOSED')
         }
@@ -520,7 +798,7 @@ export const useChatBot = ({
         setError('Failed to send question')
       }
     },
-    [sessionToken]
+    [sessionToken, status]
   )
 
   const acceptConsent = useCallback(async () => {
@@ -548,6 +826,7 @@ export const useChatBot = ({
             role: 'assistant' as const,
             content: m.content,
             createdAt: m.createdAt,
+            options: Array.isArray(data.currentStep?.options) ? data.currentStep.options : undefined,
           }))
         : []
       setOnChats(messages)
@@ -560,6 +839,7 @@ export const useChatBot = ({
 
   const requestHandoff = async () => {
     if (!sessionToken) return
+    if (status === 'CLOSED') return
     try {
       const res = await fetch('/api/widget/handoff', {
         method: 'POST',
@@ -569,11 +849,17 @@ export const useChatBot = ({
       if (!res.ok) return
       const data = await res.json()
       if (data.ok) {
-        setStatus('WAITING_AGENT')
-        setOnChats((prev) => [
-          ...prev,
-          { role: 'assistant', content: 'A person will be with you shortly.' },
-        ])
+        setStatus(data.status ?? 'WAITING_AGENT')
+        // Repeated requests must not stack duplicate confirmations.
+        if (!handoffRequestedRef.current) {
+          handoffRequestedRef.current = true
+          setOnChats((prev) => [
+            ...prev,
+            { role: 'assistant', content: 'A person will be with you shortly.' },
+          ])
+        }
+        // Reconcile the authoritative status/messages after the transition.
+        void reconcileFromServer()
       }
     } catch {
       // handoff failure is non-fatal
@@ -602,6 +888,7 @@ export const useChatBot = ({
     chatRoomId,
     consentGiven,
     consentPending,
+    currentStepKey,
     setConsentGiven,
     requestHandoff,
     status,
@@ -618,6 +905,20 @@ export const useChatBot = ({
     retrySession,
     flow,
     locale,
+    realtimeConnected,
+    bookingOpen,
+    bookingLoading,
+    bookingError,
+    bookingSlots,
+    bookingSelected,
+    bookingSubmitting,
+    bookingConfirmed,
+    openBooking: () => {
+      void openBooking()
+    },
+    closeBooking,
+    selectBookingSlot,
+    submitBooking,
   }
 }
 

@@ -69,15 +69,12 @@ export const POST = handle(async (req: Request) => {
   const env = getEnv()
   const retentionCutoff = new Date(now.getTime() - env.RETENTION_DAYS * 24 * 60 * 60 * 1000)
 
-  // Close and anonymize old bot sessions
-  const oldRooms = await client.chatRoom.findMany({
+  // Close old bot sessions in one statement (avoids N+1 writes).
+  const closed = await client.chatRoom.updateMany({
     where: { status: 'BOT', updatedAt: { lt: retentionCutoff } },
-    select: { id: true, customerId: true },
+    data: { status: 'CLOSED' },
   })
-  for (const r of oldRooms) {
-    await client.chatRoom.update({ where: { id: r.id }, data: { status: 'CLOSED' } })
-  }
-  results.push(`closedRooms:${oldRooms.length}`)
+  results.push(`closedRooms:${closed.count}`)
 
   return NextResponse.json({ ok: true, results }, { headers: { 'Cache-Control': 'no-store' } })
 })

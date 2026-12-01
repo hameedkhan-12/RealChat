@@ -2,6 +2,7 @@ import 'server-only'
 import { Ratelimit } from '@upstash/ratelimit'
 import { Redis } from '@upstash/redis'
 import { logger } from '@/lib/logger'
+import { getEnv } from '@/env'
 
 export type LimitResult = { success: boolean; remaining?: number; reset?: number }
 
@@ -26,8 +27,15 @@ function limiterFor(r: Redis, limit: number, windowSeconds: number) {
 }
 
 const mem = new Map<string, { count: number; reset: number }>()
+function sweepMemory(now: number) {
+  if (mem.size < 5000) return
+  for (const [k, v] of mem) {
+    if (v.reset <= now) mem.delete(k)
+  }
+}
 function memoryLimit(key: string, limit: number, windowMs: number): LimitResult {
   const now = Date.now()
+  sweepMemory(now)
   const e = mem.get(key)
   if (!e || e.reset <= now) {
     mem.set(key, { count: 1, reset: now + windowMs })
@@ -49,7 +57,7 @@ export async function rateLimit(
     // In distributed production a per-instance memory counter is NOT shared, so an
     // attacker can bypass limits by hitting different instances. Fail closed on
     // expensive public endpoints instead of silently allowing more traffic.
-    if (failClosed) {
+    if (failClosed && process.env.NODE_ENV !== 'development') {
       logger.warn('rate limit backend unavailable, failing closed', { key })
       return { success: false, remaining: 0 }
     }
@@ -60,7 +68,7 @@ export async function rateLimit(
     return { success: res.success, remaining: res.remaining, reset: res.reset }
   } catch (e) {
     logger.error('rate limit backend failed', { error: String(e), key, failClosed })
-    if (failClosed) return { success: false, remaining: 0 }
+    if (failClosed && process.env.NODE_ENV !== 'development') return { success: false, remaining: 0 }
     return memoryLimit(key, limit, windowSeconds * 1000)
   }
 }
@@ -75,7 +83,12 @@ export function getClientIp(req: Request): string {
   const xff = req.headers.get('x-forwarded-for')
   if (xff) {
     const parts = xff.split(',').map((s) => s.trim()).filter(Boolean)
-    const n = Number(process.env.TRUSTED_PROXY_COUNT ?? 1)
+    let n = 1
+    try {
+      n = getEnv().TRUSTED_PROXY_COUNT
+    } catch {
+      n = Number(process.env.TRUSTED_PROXY_COUNT ?? 1)
+    }
     return parts[Math.max(0, parts.length - Math.max(1, n))] ?? 'unknown'
   }
   return req.headers.get('x-real-ip') ?? 'unknown'

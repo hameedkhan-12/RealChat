@@ -27,6 +27,7 @@ vi.mock('@/lib/http', () => ({
   handle: (fn: any) => async (req: Request) => {
     try { return await fn(req) } catch (e: any) { return new Response(JSON.stringify({ ok: false, error: e.code }), { status: e.status ?? 500 }) }
   },
+  assertSameOrigin: vi.fn(),
   HttpError: class extends Error {
     status: number; code: string
     constructor(status: number, code: string) { super(code); this.status = status; this.code = code }
@@ -36,6 +37,7 @@ vi.mock('@/lib/mail', () => ({ sendMail: vi.fn() }))
 vi.mock('@/lib/pusher-server', () => ({
   getPusherServer: vi.fn(() => null),
   roomChannel: vi.fn(() => 'private-room-room-1'),
+  domainChannel: vi.fn(() => 'private-domain-domain-1'),
 }))
 
 function makeReq() {
@@ -65,8 +67,12 @@ describe('widget handoff', () => {
     expect(json.ok).toBe(true)
     expect(json.status).toBe('WAITING_AGENT')
     expect(client.chatRoom.updateMany).toHaveBeenCalledWith({
-      where: { id: 'room-1', domainId: 'domain-1', status: 'BOT' },
-      data: { status: 'WAITING_AGENT', lastActivityAt: expect.any(Date) },
+      where: { id: 'room-1', domainId: 'domain-1', status: 'BOT', assignedToUserId: null },
+      data: {
+        status: 'WAITING_AGENT',
+        handoffRequestedAt: expect.any(Date),
+        lastActivityAt: expect.any(Date),
+      },
     })
   })
 
@@ -102,6 +108,17 @@ describe('widget handoff', () => {
     const { POST } = await import('@/app/api/widget/handoff/route')
     const res = await POST(makeReq())
     expect(res.status).toBe(409)
+  })
+
+  it('rejects an invalid origin without transitioning the room', async () => {
+    const { assertSameOrigin, HttpError } = await import('@/lib/http')
+    const { POST } = await import('@/app/api/widget/handoff/route')
+    vi.mocked(assertSameOrigin).mockImplementationOnce(() => {
+      throw new HttpError(403, 'CROSS_SITE_BLOCKED')
+    })
+    const res = await POST(makeReq())
+    expect(res.status).toBe(403)
+    expect(client.chatRoom.updateMany).not.toHaveBeenCalled()
   })
 
   it('rejects rate limited requests', async () => {

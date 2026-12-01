@@ -3,6 +3,7 @@ import { client } from '@/lib/prisma'
 import { handle, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { IanaTimezoneSchema, LocaleSchema, PublicKeySchema, WidgetConfigSchema } from '@/lib/validation'
+import { getTurnstileConfig } from '@/lib/widget-auth'
 
 /** Flow options are stored as `{ label, value }` objects, but older rows may be plain strings. */
 function optionValues(options: unknown): string[] {
@@ -20,7 +21,7 @@ function optionValues(options: unknown): string[] {
 }
 
 export const GET = handle(async (req: Request) => {
-  const rl = await rateLimit(`cfg:${getClientIp(req)}`, 120, 60)
+  const rl = await rateLimit(`cfg:${getClientIp(req)}`, 120, 60, true)
   if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
   const key = new URL(req.url).searchParams.get('key') ?? ''
   if (!PublicKeySchema.safeParse(key).success) throw new HttpError(400, 'BAD_KEY')
@@ -52,9 +53,10 @@ export const GET = handle(async (req: Request) => {
     ? (d.defaultLocale as 'en' | 'ar')
     : 'en'
   const timezone = IanaTimezoneSchema.safeParse(d.timezone).success ? d.timezone : 'UTC'
-  const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || null
-  const turnstileSecret = process.env.TURNSTILE_SECRET_KEY || undefined
-  const turnstileEnabled = Boolean(turnstileSecret && siteKey)
+  const turnstile = getTurnstileConfig()
+  if (turnstile.misconfigured) throw new HttpError(500, 'TURNSTILE_MISCONFIGURED')
+  const siteKey = turnstile.siteKey
+  const turnstileEnabled = turnstile.enabled
 
   const config = WidgetConfigSchema.parse({
     ok: true,

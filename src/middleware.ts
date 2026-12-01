@@ -12,7 +12,12 @@ const cache = new Map<string, { until: number; ancestors: string[] }>()
 
 async function ancestorsFor(origin: string, key: string): Promise<string[]> {
   const hit = cache.get(key)
-  if (hit && hit.until > Date.now()) return hit.ancestors
+  if (hit && hit.until > Date.now()) {
+    // LRU touch
+    cache.delete(key)
+    cache.set(key, hit)
+    return hit.ancestors
+  }
   try {
     const res = await fetch(`${origin}/api/widget/frame-policy?key=${encodeURIComponent(key)}`, { cache: 'no-store' })
     if (!res.ok) return []

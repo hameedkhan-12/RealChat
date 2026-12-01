@@ -17,10 +17,15 @@ vi.mock('@/env', () => ({
 vi.mock('@/lib/pusher-server', () => ({
   getPusherServer: vi.fn(() => null),
   roomChannel: vi.fn(() => 'private-room-room-1'),
+  domainChannel: vi.fn(() => 'private-domain-domain-1'),
   pusherAuthSignature: vi.fn(() => 'sig-1'),
 }))
 vi.mock('@/lib/widget-auth', () => ({
   requireWidgetSession: vi.fn(),
+}))
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 9 }),
+  getClientIp: () => '127.0.0.1',
 }))
 vi.mock('@/lib/http', () => ({
   handle: (fn: any) => async (req: Request) => {
@@ -75,6 +80,42 @@ describe('pusher auth route', () => {
     const { POST } = await import('@/app/api/pusher/auth/route')
     const res = await POST(makeReq('socket-1', 'private-room-room-1', { authorization: 'Bearer token' }))
     expect(res.status).toBe(401)
+  })
+
+  it('rejects an expired widget session', async () => {
+    vi.mocked(requireWidgetSession).mockRejectedValue(new HttpError(401, 'SESSION_EXPIRED'))
+    const { POST } = await import('@/app/api/pusher/auth/route')
+    const res = await POST(makeReq('socket-1', 'private-room-room-1', { authorization: 'Bearer expired' }))
+    expect(res.status).toBe(401)
+  })
+
+  it('rejects a missing widget token (falls through to unauthenticated)', async () => {
+    const { POST } = await import('@/app/api/pusher/auth/route')
+    const res = await POST(makeReq('socket-1', 'private-room-room-1'))
+    expect(res.status).toBe(401)
+    expect(requireWidgetSession).not.toHaveBeenCalled()
+  })
+
+  it('never accepts a token supplied in the query string', async () => {
+    const req = new Request(
+      'http://localhost/api/pusher/auth?authorization=Bearer%20token&token=token',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ socket_id: 'socket-1', channel_name: 'private-room-room-1' }),
+      },
+    )
+    const { POST } = await import('@/app/api/pusher/auth/route')
+    const res = await POST(req)
+    expect(res.status).toBe(401)
+    expect(requireWidgetSession).not.toHaveBeenCalled()
+  })
+
+  it('rejects a widget visitor subscribing to a domain channel', async () => {
+    vi.mocked(requireWidgetSession).mockResolvedValue({ room: { id: 'room-1', domainId: 'd-1' } } as any)
+    const { POST } = await import('@/app/api/pusher/auth/route')
+    const res = await POST(makeReq('socket-1', 'private-domain-d-1', { authorization: 'Bearer token' }))
+    expect(res.status).toBe(403)
   })
 
   it('authorizes clerk agent for a domain channel they belong to', async () => {

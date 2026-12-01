@@ -21,6 +21,7 @@ vi.mock('@/lib/widget-auth', () => ({
 vi.mock('@/lib/pusher-server', () => ({
   getPusherServer: vi.fn(() => null),
   roomChannel: vi.fn(() => 'private-room-room-1'),
+  domainChannel: vi.fn(() => 'private-domain-domain-1'),
 }))
 vi.mock('@/lib/http', () => ({
   handle: (fn: any) => async (req: Request) => {

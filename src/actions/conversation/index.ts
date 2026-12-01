@@ -5,17 +5,19 @@ import { requireDomainAccess, requireResourceAccess, requireUser } from '@/lib/a
 import { action } from '@/lib/action'
 import { logger } from '@/lib/logger'
 import { HttpError } from '@/lib/errors'
+import { z } from 'zod'
 import {
   requestHandoff,
   takeOverConversation,
   returnConversationToBot,
   closeConversation,
-  assertCanAgentReply,
   createAgentMessage,
+  publishMessageCreated,
   RoomNotFoundError,
   TakeoverConflictError,
   NotConversationOwnerError,
   RoomClosedError,
+  RoomNotClaimableError,
 } from '@/server/conversation-ownership'
 
 export type ActionResult<T = unknown> =
@@ -49,6 +51,7 @@ export const onRequestHandoff = async (roomId: string): Promise<ActionResult> =>
     return { ok: true, data: result }
   } catch (e) {
     if (e instanceof RoomNotFoundError) return { ok: false, error: e.code, status: 404 }
+    if (e instanceof RoomNotClaimableError) return { ok: false, error: e.code, status: 409 }
     if (e instanceof HttpError) return { ok: false, error: e.code, status: e.status }
     logger.error('onRequestHandoff failed', { error: String(e), roomId })
     return { ok: false, error: 'Failed to request handoff', status: 500 }
@@ -75,7 +78,7 @@ export const onCloseConversation = async (id: string): Promise<ActionResult> => 
   const { user } = await requireUser()
   const access = await requireResourceAccess('chatRoom', id)
   try {
-    const result = await closeConversation(id, access.domainId, user.id)
+    const result = await closeConversation(id, access.domainId, user.id, access.membership.role)
     return { ok: true, data: result }
   } catch (e) {
     if (e instanceof RoomClosedError) return { ok: true, data: { status: 'CLOSED' } }
@@ -90,7 +93,7 @@ export const onReturnToBot = async (id: string): Promise<ActionResult> => {
   const { user } = await requireUser()
   const access = await requireResourceAccess('chatRoom', id)
   try {
-    const result = await returnConversationToBot(id, access.domainId, user.id)
+    const result = await returnConversationToBot(id, access.domainId, user.id, access.membership.role)
     return { ok: true, data: result }
   } catch (e) {
     if (e instanceof RoomClosedError) return { ok: false, error: e.code, status: 409 }
@@ -102,12 +105,55 @@ export const onReturnToBot = async (id: string): Promise<ActionResult> => {
 }
 
 export const onGetConversationMode = async (id: string) => {
-  await requireResourceAccess('chatRoom', id)
+  const access = await requireResourceAccess('chatRoom', id)
   try {
-    const chatRoom = await client.chatRoom.findUnique({ where: { id }, select: { status: true } })
+    const chatRoom = await client.chatRoom.findFirst({
+      where: { id, domainId: access.domainId },
+      select: { status: true },
+    })
     return chatRoom ? { live: chatRoom.status === 'LIVE', status: chatRoom.status } : null
   } catch (error) {
     logger.error('onGetConversationMode failed', { error: String(error), chatRoomId: id })
+  }
+}
+
+export type ConversationState = {
+  id: string
+  status: ChatRoomStatus
+  assignedToUserId: string | null
+  handoffRequestedAt: Date | null
+  lastActivityAt: Date | null
+  assignedAgent: { id: string; fullname: string | null } | null
+}
+
+/**
+ * Authoritative room state for realtime reconciliation. `room.updated` is only
+ * a notification; the dashboard always calls this after receiving it instead
+ * of trusting the event payload.
+ */
+export const onGetConversationState = async (
+  id: string
+): Promise<ActionResult<ConversationState>> => {
+  const access = await requireResourceAccess('chatRoom', id)
+  try {
+    const room = await client.chatRoom.findFirst({
+      where: { id, domainId: access.domainId },
+      select: {
+        id: true,
+        status: true,
+        assignedToUserId: true,
+        handoffRequestedAt: true,
+        lastActivityAt: true,
+        assignedTo: { select: { id: true, fullname: true } },
+      },
+    })
+    if (!room) return { ok: false, error: 'ROOM_NOT_FOUND', status: 404 }
+
+    const { assignedTo, ...rest } = room
+    return { ok: true, data: { ...rest, assignedAgent: assignedTo } }
+  } catch (error) {
+    logger.error('onGetConversationState failed', { error: String(error), chatRoomId: id })
+    return { ok: false, error: 'Failed to load conversation state', status: 500 }
   }
 }
 
@@ -116,13 +162,29 @@ export const onOwnerSendMessage = async (
   chatroom: string,
   message: string
 ): Promise<ActionResult> => {
-  const { user } = await requireDomainAccess(domainId, 'AGENT')
-  try {
-    // Atomic: ownership check + message insert in one transaction
-    const created = await client.$transaction(async (tx) => {
-      await assertCanAgentReply(chatroom, domainId, user.id)
-      return createAgentMessage(tx, chatroom, user.id, message)
+  const parsed = z
+    .object({
+      domainId: z.string().uuid(),
+      chatRoomId: z.string().uuid(),
+      content: z.string().trim().min(1).max(2000),
     })
+    .safeParse({ domainId, chatRoomId: chatroom, content: message })
+  if (!parsed.success) return { ok: false, error: 'VALIDATION', status: 400 }
+
+  const { user } = await requireDomainAccess(parsed.data.domainId, 'AGENT')
+  try {
+    // Atomic: row lock + tenant/ownership/status check + message insert.
+    const created = await client.$transaction(async (tx) => {
+      return createAgentMessage(tx, {
+        roomId: parsed.data.chatRoomId,
+        domainId: parsed.data.domainId,
+        clerkUserId: user.id,
+        content: parsed.data.content,
+      })
+    }, { maxWait: 10_000, timeout: 15_000 })
+    // Publish only after the transaction committed. Publishes to the room
+    // channel (open transcript) and the domain channel (inbox).
+    await publishMessageCreated(parsed.data.chatRoomId, created.id, parsed.data.domainId)
     return {
       ok: true,
       data: {
@@ -131,6 +193,8 @@ export const onOwnerSendMessage = async (
     }
   } catch (e) {
     if (e instanceof NotConversationOwnerError) return { ok: false, error: e.code, status: 403 }
+    if (e instanceof RoomClosedError) return { ok: false, error: e.code, status: 409 }
+    if (e instanceof RoomNotFoundError) return { ok: false, error: e.code, status: 404 }
     if (e instanceof HttpError) return { ok: false, error: e.code, status: e.status }
     logger.error('onOwnerSendMessage failed', { error: String(e), chatRoomId: chatroom })
     return { ok: false, error: 'Failed to send message', status: 500 }
@@ -233,7 +297,9 @@ export const onGetChatMessages = async (
   cursor?: string,
   limit = 50
 ): Promise<ActionResult> => {
-  await requireResourceAccess('chatRoom', id)
+  // Resolve the room's tenant first, then scope the actual read by BOTH the
+  // room id and that domain. Authorization and the query cannot drift apart.
+  const access = await requireResourceAccess('chatRoom', id)
 
   const parsedLimit = Math.min(Math.max(limit, 1), 100)
 
@@ -249,14 +315,22 @@ export const onGetChatMessages = async (
   }
 
   try {
-    const room = await client.chatRoom.findUnique({
-      where: { id },
+    const room = await client.chatRoom.findFirst({
+      where: { id, domainId: access.domainId },
       select: {
         id: true,
         status: true,
+        lastActivityAt: true,
         customer: { select: { email: true, name: true, phone: true } },
         messages: {
-          select: { id: true, senderType: true, message: true, createdAt: true, seen: true },
+          select: {
+            id: true,
+            senderType: true,
+            message: true,
+            createdAt: true,
+            seen: true,
+            senderUserId: true,
+          },
           where,
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           take: parsedLimit + 1,
@@ -277,6 +351,7 @@ export const onGetChatMessages = async (
         {
           id: room.id,
           status: room.status,
+          lastActivityAt: room.lastActivityAt,
           customer: room.customer,
           message: items.map((m) => ({
             ...m,

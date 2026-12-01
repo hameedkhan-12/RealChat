@@ -5,7 +5,7 @@ import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { PublicKeySchema } from '@/lib/validation'
 
 export const GET = handle(async (req: Request) => {
-  const rl = await rateLimit(`frame:${getClientIp(req)}`, 300, 60)
+  const rl = await rateLimit(`frame:${getClientIp(req)}`, 300, 60, true)
   if (!rl.success) return NextResponse.json({ ancestors: [] }, { status: 429 })
   const key = new URL(req.url).searchParams.get('key') ?? ''
   if (!PublicKeySchema.safeParse(key).success) return NextResponse.json({ ancestors: [] })

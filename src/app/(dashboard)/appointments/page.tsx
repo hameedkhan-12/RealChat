@@ -4,7 +4,7 @@ import React from 'react'
 
 const AppointmentsPage = async () => {
   const result = await onGetAllBookingsForCurrentUser()
-  const bookings = result?.ok ? (result.data as any) : [];
+  const bookings = result?.ok ? ((result.data as any)?.bookings ?? []) : [];
   return (
     <>
       <InfoBar />
@@ -25,9 +25,9 @@ const AppointmentsPage = async () => {
               <tbody>
                 {(bookings || []).map((b: any) => (
                   <tr key={b.id} className="border-b hover:bg-muted/50">
-                    <td className="p-3 text-sm">{b.email}</td>
-                    <td className="p-3 text-sm">{b.email}</td>
-                    <td className="p-3 text-sm">{new Date(b.startsAt).toLocaleString()}</td>
+                    <td className="p-3 text-sm">{b.name || b.email || '-'}</td>
+                    <td className="p-3 text-sm">{b.email || '-'}</td>
+                    <td className="p-3 text-sm">{new Date(b.date ?? b.startsAt).toLocaleString()}</td>
                     <td className="p-3 text-sm">
                       <span className={`px-2 py-1 rounded text-xs ${
                         b.status === 'CONFIRMED' ? 'bg-green-100 text-green-700' :

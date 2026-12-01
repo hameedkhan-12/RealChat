@@ -7,6 +7,8 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().min(1),
   NEXT_PUBLIC_APP_URL: z.string().url(),
+  NEXT_PUBLIC_APP_NAME: optional,
+  NEXT_PUBLIC_UPLOAD_CARE_PUBLIC_KEY: optional,
   CLERK_SECRET_KEY: z.string().min(1),
   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: z.string().min(1),
   PUSHER_APP_ID: optional, PUSHER_KEY: optional, PUSHER_SECRET: optional, PUSHER_CLUSTER: optional,
@@ -29,7 +31,6 @@ const PROD_REQUIRED = [
   'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN',
   'TURNSTILE_SECRET_KEY', 'NEXT_PUBLIC_TURNSTILE_SITE_KEY',
   'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'CRON_SECRET',
-  'SENTRY_DSN',
 ] as const
 
 export type Env = z.infer<typeof schema>
@@ -45,6 +46,12 @@ export function getEnv(): Env {
   if (env.NODE_ENV === 'production' && !isBuild) {
     const missing = PROD_REQUIRED.filter((k) => !(env as Record<string, unknown>)[k])
     if (missing.length) throw new Error('Missing required production env vars: ' + missing.join(', '))
+  }
+  // AI provider credentials must be provided as a complete set.
+  const aiVars = [env.AI_API_KEY, env.AI_BASE_URL, env.AI_MODEL]
+  const aiPresent = aiVars.filter(Boolean).length
+  if (aiPresent > 0 && aiPresent < 3) {
+    throw new Error('AI provider configuration is partial: AI_API_KEY, AI_BASE_URL, and AI_MODEL must all be set together')
   }
   cached = env
   return env

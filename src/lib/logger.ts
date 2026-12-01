@@ -1,5 +1,7 @@
 import { getRequestId } from '@/lib/request-context'
 
+let sentryInitialized = false
+
 type Level = 'info' | 'warn' | 'error'
 
 function redact(value: unknown): unknown {
@@ -52,9 +54,12 @@ export async function captureError(
     // Dynamic import via variable so @sentry/node remains an optional dependency
     // (only loaded when SENTRY_DSN is configured).
     const moduleName = '@sentry/node'
-    const { init, captureException } = await import(moduleName)
-    init({ dsn, tracesSampleRate: 0 })
-    captureException(error, { extra: meta })
+    const mod = (await import(moduleName)) as any
+    if (!sentryInitialized) {
+      mod.init({ dsn, tracesSampleRate: 0 })
+      sentryInitialized = true
+    }
+    mod.captureException(error, { extra: meta })
   } catch {
     // Sentry unavailable or misconfigured; the error is already logged above.
   }

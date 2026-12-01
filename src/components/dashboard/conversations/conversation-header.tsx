@@ -37,6 +37,17 @@ const STATUS_VARIANTS: Record<string, string> = {
   CLOSED: 'bg-gray-100 text-gray-700 dark:bg-gray-900 dark:text-gray-300',
 }
 
+function assignedLabel(conversation: Props['conversation']): string {
+  // A room only has an owning agent while LIVE. BOT rooms are handled by the
+  // bot and WAITING_AGENT rooms are unassigned, so never display an id there.
+  if (conversation.status === 'BOT') return 'Bot handling'
+  if (conversation.status === 'WAITING_AGENT') return 'Unassigned'
+  if (conversation.status === 'LIVE') {
+    return conversation.assignedAgent?.fullname || 'Assigned agent'
+  }
+  return conversation.assignedAgent?.fullname || '—'
+}
+
 export function ConversationHeader({ conversation }: Props) {
   return (
     <div className="border-b p-4 bg-muted/50 flex flex-col gap-3">
@@ -64,9 +75,7 @@ export function ConversationHeader({ conversation }: Props) {
         </div>
         <div className="flex items-center gap-1">
           <span>Assigned Agent:</span>
-          <span className="font-medium">
-            {conversation.assignedAgent?.fullname || conversation.assignedToUserId || '—'}
-          </span>
+          <span className="font-medium">{assignedLabel(conversation)}</span>
         </div>
         <div className="flex items-center gap-1">
           <span>Questionnaire:</span>

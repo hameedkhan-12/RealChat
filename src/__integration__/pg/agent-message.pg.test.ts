@@ -4,11 +4,11 @@ import { client } from '@/lib/prisma'
 import { POST as agentMessage } from '@/app/api/agent/message/route'
 import { uid, seedDomain, seedUser, seedDomainMember, seedCustomer, seedRoom, cleanup, countAgentMessages, getRoom } from './seed'
 
-function makeReq(domainId: string, chatRoomId: string, content: string) {
+function makeReq(domainId: string, chatRoomId: string, content: string, idempotencyKey?: string) {
   return new Request('http://localhost/api/agent/message', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ domainId, chatRoomId, content }),
+    body: JSON.stringify({ domainId, chatRoomId, content, ...(idempotencyKey ? { idempotencyKey } : {}) }),
   })
 }
 
@@ -105,7 +105,8 @@ describe('agent messaging (real PostgreSQL)', () => {
 
     setClerk(clerkId)
     const res = await agentMessage(makeReq(domain.id, room.id, 'Hello'))
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(409)
+    expect(await countAgentMessages(room.id)).toBe(0)
   })
 
   it('client cannot spoof the sender role; server always uses AGENT', async () => {
@@ -119,5 +120,120 @@ describe('agent messaging (real PostgreSQL)', () => {
     const persisted = await client.chatMessage.findFirst({ where: { chatRoomId: room.id } })
     expect(persisted?.senderType).toBe('AGENT')
     expect(persisted?.senderUserId).toBe(user.id)
+  })
+
+  it('returns the same message for a retried idempotency key', async () => {
+    const domain = await seedDomain()
+    const { user, clerkId } = await seedAgent(domain.id)
+    const { room } = await seedLiveRoom(domain.id, user.id)
+
+    setClerk(clerkId)
+    const res1 = await agentMessage(makeReq(domain.id, room.id, 'Hello', 'retry-key'))
+    const res2 = await agentMessage(makeReq(domain.id, room.id, 'Hello', 'retry-key'))
+    expect(res1.status).toBe(200)
+    expect(res2.status).toBe(200)
+
+    const json1 = await res1.json()
+    const json2 = await res2.json()
+    expect(json1.message.id).toBe(json2.message.id)
+    expect(await countAgentMessages(room.id)).toBe(1)
+  })
+
+  it('concurrent duplicate submissions with the same key create one message', async () => {
+    const domain = await seedDomain()
+    const { user, clerkId } = await seedAgent(domain.id)
+    const { room } = await seedLiveRoom(domain.id, user.id)
+
+    setClerk(clerkId)
+    const [res1, res2] = await Promise.all([
+      agentMessage(makeReq(domain.id, room.id, 'Hello', 'race-key')),
+      agentMessage(makeReq(domain.id, room.id, 'Hello', 'race-key')),
+    ])
+    expect(res1.status).toBe(200)
+    expect(res2.status).toBe(200)
+
+    const json1 = await res1.json()
+    const json2 = await res2.json()
+    expect(json1.message.id).toBe(json2.message.id)
+    expect(await countAgentMessages(room.id)).toBe(1)
+  })
+
+  it('a message racing a close is rejected once close commits', async () => {
+    const domain = await seedDomain()
+    const { user, clerkId } = await seedAgent(domain.id)
+    const { room } = await seedLiveRoom(domain.id, user.id)
+
+    setClerk(clerkId)
+
+    let signalLocked!: () => void
+    const lockAcquired = new Promise<void>((resolve) => { signalLocked = resolve })
+    let releaseLock!: () => void
+    const gate = new Promise<void>((resolve) => { releaseLock = resolve })
+
+    const closer = client.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "ChatRoom" WHERE "id" = ${room.id}::uuid FOR UPDATE`
+      signalLocked()
+      await gate
+      await tx.chatRoom.update({ where: { id: room.id }, data: { status: 'CLOSED' } })
+    }, { timeout: 15_000 })
+
+    await lockAcquired
+    const messagePromise = agentMessage(makeReq(domain.id, room.id, 'Too late'))
+    // Give the message transaction time to block on the row lock.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    releaseLock()
+    await closer
+
+    const res = await messagePromise
+    expect(res.status).toBe(409)
+    expect(await countAgentMessages(room.id)).toBe(0)
+  })
+
+  it('a message racing an ownership change is rejected once ownership changes', async () => {
+    const domain = await seedDomain()
+    const { user: owner, clerkId } = await seedAgent(domain.id)
+    const { user: other } = await seedAgent(domain.id)
+    const { room } = await seedLiveRoom(domain.id, owner.id)
+
+    setClerk(clerkId)
+
+    let signalLocked!: () => void
+    const lockAcquired = new Promise<void>((resolve) => { signalLocked = resolve })
+    let releaseLock!: () => void
+    const gate = new Promise<void>((resolve) => { releaseLock = resolve })
+
+    const transfer = client.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "ChatRoom" WHERE "id" = ${room.id}::uuid FOR UPDATE`
+      signalLocked()
+      await gate
+      await tx.chatRoom.update({
+        where: { id: room.id },
+        data: { assignedToUserId: other.id },
+      })
+    }, { timeout: 15_000 })
+
+    await lockAcquired
+    const messagePromise = agentMessage(makeReq(domain.id, room.id, 'Stale owner'))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    releaseLock()
+    await transfer
+
+    const res = await messagePromise
+    expect(res.status).toBe(403)
+    expect(await countAgentMessages(room.id)).toBe(0)
+  })
+
+  it('a member of both tenants cannot use one domain to write to the other', async () => {
+    const domainA = await seedDomain()
+    const domainB = await seedDomain()
+    const { user, clerkId } = await seedAgent(domainA.id)
+    await seedDomainMember({ domainId: domainB.id, userId: user.id, role: 'AGENT' })
+    const { room } = await seedLiveRoom(domainA.id, user.id)
+
+    setClerk(clerkId)
+    // Membership check passes for domain B, but the room belongs to domain A.
+    const res = await agentMessage(makeReq(domainB.id, room.id, 'Cross tenant'))
+    expect(res.status).toBe(404)
+    expect(await countAgentMessages(room.id)).toBe(0)
   })
 })

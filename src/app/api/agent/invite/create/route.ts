@@ -8,7 +8,7 @@ import crypto from 'crypto'
 import { z } from 'zod'
 
 const CreateInviteBody = z.object({
-  domainId: z.string().trim().min(1).max(64),
+  domainId: z.string().uuid(),
   email: z.string().email(),
 })
 

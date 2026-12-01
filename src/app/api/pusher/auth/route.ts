@@ -35,7 +35,7 @@ function parseChannel(channelName: string): { kind: 'room'; roomId: string } | {
 
 export const POST = handle(async (req: Request): Promise<NextResponse> => {
   const ip = getClientIp(req)
-  const rl = await rateLimit(`pusher:auth:${ip}`, 60, 60)
+  const rl = await rateLimit(`pusher:auth:${ip}`, 60, 60, true)
   if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
 
   const { socketId, channelName } = await readForm(req, z.object({

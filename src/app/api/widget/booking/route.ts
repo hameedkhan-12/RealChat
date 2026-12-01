@@ -17,13 +17,18 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
 
   const { room } = await requireWidgetSession(req)
   const sessionRl = await rateLimit(`book:room:${room.id}`, 20, 60, true)
-  if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
   if (!sessionRl.success) throw new HttpError(429, 'RATE_LIMITED')
 
   const input = await readJson(req, BookingBody, 4096)
 
+  const domainConfig = await client.domain.findUnique({
+    where: { id: room.domainId },
+    select: { slotMinutes: true, notificationEmails: true, name: true },
+  })
+  if (!domainConfig) throw new HttpError(404, 'DOMAIN_NOT_FOUND')
+
   const s = new Date(input.startsAt)
-  const e = new Date(s.getTime() + 30 * 60 * 1000)
+  const e = new Date(s.getTime() + domainConfig.slotMinutes * 60 * 1000)
   if (isNaN(s.getTime()) || e <= s) throw new HttpError(400, 'INVALID_TIMES')
 
   // Atomic: validate slot constraints and check for conflicts within one
@@ -59,18 +64,13 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   await client.chatRoom.update({ where: { id: room.id }, data: { lastActivityAt: new Date() } })
 
   // Send confirmation email (visitor + tenant)
-  const emails = (
-    await client.domain.findUnique({
-      where: { id: room.domainId },
-      select: { notificationEmails: true, name: true },
-    })
-  )?.notificationEmails ?? []
+  const emails = domainConfig.notificationEmails
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
   const manageUrl = `${appUrl}/manage/${booking.id}?token=${manageToken}`
   const ics = generateICS({
     bookingId: booking.id,
-    domainName: room.domain.name,
+    domainName: domainConfig.name,
     customerName: input.name,
     customerEmail: input.email,
     startsAt: s,
@@ -92,8 +92,8 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
     }
     await sendMail({
       to: input.email,
-      subject: `Appointment confirmed - ${room.domain.name}`,
-      text: `Hi ${input.name || ''},\n\nYour appointment with ${room.domain.name} has been confirmed.\n\nDate: ${startLabel} - ${endLabel}\nManage your appointment: ${manageUrl}`,
+      subject: `Appointment confirmed - ${domainConfig.name}`,
+      text: `Hi ${input.name || ''},\n\nYour appointment with ${domainConfig.name} has been confirmed.\n\nDate: ${startLabel} - ${endLabel}\nManage your appointment: ${manageUrl}`,
       attachments: [{ filename: 'appointment.ics', content: ics, contentType: 'text/calendar' }],
     })
   } catch {

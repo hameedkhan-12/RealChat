@@ -65,6 +65,38 @@ describe('pusher auth (real PostgreSQL)', () => {
     expect(res.status).toBe(401)
   })
 
+  it('rejects an expired widget session', async () => {
+    const domain = await seedDomain()
+    const customer = await seedCustomer({ domainId: domain.id })
+    const roomId = uid()
+    await seedRoom({
+      id: roomId,
+      domainId: domain.id,
+      customerId: customer.id,
+      status: 'BOT',
+      sessionTokenHash: hashToken('expired-tok'),
+      lastActivityAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    })
+
+    const res = await pusherAuth(makeReq('socket-1', `private-room-${roomId}`, { authorization: 'Bearer expired-tok' }))
+    expect(res.status).toBe(401)
+  })
+
+  it('rejects a missing widget token', async () => {
+    const res = await pusherAuth(makeReq('socket-1', 'private-room-room-1'))
+    expect(res.status).toBe(401)
+  })
+
+  it('rejects a widget visitor subscribing to a domain channel', async () => {
+    const domain = await seedDomain()
+    const customer = await seedCustomer({ domainId: domain.id })
+    const roomId = uid()
+    await seedRoom({ id: roomId, domainId: domain.id, customerId: customer.id, status: 'BOT', sessionTokenHash: hashToken('tok-v') })
+
+    const res = await pusherAuth(makeReq('socket-1', `private-domain-${domain.id}`, { authorization: 'Bearer tok-v' }))
+    expect(res.status).toBe(403)
+  })
+
   it('authorizes clerk agent for a domain channel they belong to', async () => {
     const domain = await seedDomain()
     const { clerkId } = await seedAgent(domain.id)

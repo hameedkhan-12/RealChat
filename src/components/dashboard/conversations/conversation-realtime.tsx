@@ -1,10 +1,14 @@
 'use client'
 
-import { useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ConversationTranscript } from '@/components/dashboard/conversations/conversation-transcript'
 import { MessageComposer } from '@/components/dashboard/conversations/message-composer'
 import { useDashboardPusher } from '@/hooks/dashboard/use-dashboard-pusher'
-import type { MessageCreatedEvent } from '@/lib/conversation-events'
+import {
+  onGetChatMessages,
+  onGetConversationState,
+  type ConversationState,
+} from '@/actions/conversation'
 
 type Message = {
   id: string
@@ -21,7 +25,36 @@ type Props = {
   status: string
   assignedToUserId: string | null
   initialMessages: Message[]
-  disabled: boolean
+  /** True only for the assigned agent (or a domain owner) of a LIVE room. */
+  canCompose: boolean
+  onRoomStateChange: (state: ConversationState) => void
+  onActivityChange?: (lastActivityAt: Date) => void
+}
+
+function normalizeMessage(raw: any): Message {
+  return {
+    id: String(raw.id),
+    senderType: raw.senderType as Message['senderType'],
+    message: String(raw.message ?? ''),
+    createdAt: new Date(raw.createdAt),
+    seen: Boolean(raw.seen),
+    senderUserId: raw.senderUserId ?? null,
+  }
+}
+
+/** Merge by id and keep a stable chronological order. Duplicate deliveries and
+ *  an event that arrives after an HTTP response cannot create duplicates. */
+function mergeMessages(previous: Message[], incoming: any[]): Message[] {
+  const byId = new Map<string, Message>()
+  for (const message of previous) byId.set(message.id, message)
+  for (const raw of incoming) {
+    const message = normalizeMessage(raw)
+    if (!byId.has(message.id)) byId.set(message.id, message)
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const delta = a.createdAt.getTime() - b.createdAt.getTime()
+    return delta !== 0 ? delta : a.id.localeCompare(b.id)
+  })
 }
 
 export function ConversationRealtime({
@@ -30,74 +63,167 @@ export function ConversationRealtime({
   status,
   assignedToUserId,
   initialMessages,
-  disabled,
+  canCompose,
+  onRoomStateChange,
+  onActivityChange,
 }: Props) {
   const [messages, setMessages] = useState<Message[]>(initialMessages)
-  const [realtimeConnected, setRealtimeConnected] = useState(true)
-  const [statusNotice, setStatusNotice] = useState<string | null>(null)
   const [fetching, setFetching] = useState(false)
-  const pendingMessageIds = useRef<Set<string>>(new Set())
+  const [error, setError] = useState<string | null>(null)
+  const [statusNotice, setStatusNotice] = useState<string | null>(null)
 
-  const handlers = {
-    onMessageCreated: async (data: { roomId: string; messageId: string }) => {
-      if (data.roomId !== conversationId) return
-      // Deduplicate by messageId
-      if (pendingMessageIds.current.has(data.messageId)) return
-      pendingMessageIds.current.add(data.messageId)
+  const mountedRef = useRef(true)
+  const inFlightRef = useRef(false)
+  const pendingRef = useRef(false)
+  const requestSeqRef = useRef(0)
+  const seenEventIds = useRef<Set<string>>(new Set())
+  const conversationRef = useRef(conversationId)
+  const reconcileMessagesRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      // Invalidate any in-flight response so it cannot update an unmounted
+      // component.
+      requestSeqRef.current += 1
+    }
+  }, [])
 
-      setFetching(true)
-      try {
-        // Persist first, then publish: clients recover full state from the
-        // persisted message record via the messages API.
-        const res = await fetch(`/api/dashboard/conversations/${conversationId}/messages`)
-        if (!res.ok) return
-        const payload = await res.json()
-        const items = payload?.items ?? payload?.messages ?? []
-        // Look up using the id from the original Pusher event, not the
-        // response payload (which does not carry the messageId).
-        const newItem = items.find((m: any) => m.id === data.messageId)
-        if (!newItem) return
+  // If the component is reused for a different conversation (rather than
+  // remounted via `key`), discard in-flight work and reset to the new initial
+  // snapshot so an older response cannot overwrite the new transcript.
+  useEffect(() => {
+    if (conversationRef.current === conversationId) return
+    conversationRef.current = conversationId
+    requestSeqRef.current += 1
+    inFlightRef.current = false
+    pendingRef.current = false
+    setMessages(initialMessages)
+    setError(null)
+  }, [conversationId, initialMessages])
 
-        const msg: Message = {
-          id: newItem.id,
-          senderType: newItem.senderType as Message['senderType'],
-          message: newItem.message,
-          createdAt: new Date(newItem.createdAt),
-          seen: newItem.seen ?? false,
-          senderUserId: newItem.senderUserId ?? null,
-        }
-        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
-      } catch {
-        // Non-fatal; message is persisted in the DB regardless
-      } finally {
-        setFetching(false)
+  const reconcileMessages = useCallback(async () => {
+    // Coalesce bursts: if a fetch is already running, mark it dirty and let the
+    // running fetch schedule exactly one follow-up when it finishes.
+    if (inFlightRef.current) {
+      pendingRef.current = true
+      return
+    }
+    inFlightRef.current = true
+    const seq = ++requestSeqRef.current
+    setFetching(true)
+
+    try {
+      const result = await onGetChatMessages(conversationId)
+      if (!mountedRef.current || seq !== requestSeqRef.current) return
+
+      if (!result?.ok) {
+        setError('Failed to load messages')
+        return
       }
+      const data = result.data as any
+      const roomData = Array.isArray(data) ? data[0] : data
+      if (!roomData) return
+
+      setMessages((previous) => mergeMessages(previous, roomData.message ?? []))
+      if (roomData.lastActivityAt) {
+        onActivityChange?.(new Date(roomData.lastActivityAt))
+      }
+      setError(null)
+    } catch {
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setError('Failed to load messages')
+      }
+    } finally {
+      if (mountedRef.current) setFetching(false)
+      inFlightRef.current = false
+      if (pendingRef.current) {
+        pendingRef.current = false
+        void reconcileMessagesRef.current()
+      }
+    }
+  }, [conversationId, onActivityChange])
+
+  useEffect(() => {
+    reconcileMessagesRef.current = reconcileMessages
+  }, [reconcileMessages])
+  const reconcileState = useCallback(async () => {
+    try {
+      const result = await onGetConversationState(conversationId)
+      if (!mountedRef.current) return
+      if (result?.ok) {
+        onRoomStateChange(result.data)
+        setError(null)
+      } else {
+        setStatusNotice('Could not refresh conversation status. Retrying on the next event.')
+      }
+    } catch {
+      if (mountedRef.current) {
+        setStatusNotice('Could not refresh conversation status. Retrying on the next event.')
+      }
+    }
+  }, [conversationId, onRoomStateChange])
+
+  const reconcileAll = useCallback(() => {
+    void reconcileMessages()
+    void reconcileState()
+  }, [reconcileMessages, reconcileState])
+
+  const handleMessageCreated = useCallback(
+    (data: { roomId: string; messageId: string }) => {
+      if (data.roomId !== conversationId) return
+      if (seenEventIds.current.has(data.messageId)) return
+      seenEventIds.current.add(data.messageId)
+      // Pusher is only a hint: fetch the authoritative record from PostgreSQL.
+      void reconcileMessages()
     },
-    onRoomUpdated: (data: { roomId: string; status: string; assignedToUserId: string | null }) => {
+    [conversationId, reconcileMessages],
+  )
+
+  const handleRoomUpdated = useCallback(
+    (data: { roomId: string; status: string; assignedToUserId: string | null }) => {
       if (data.roomId !== conversationId) return
       setStatusNotice(`Conversation status updated to ${data.status}`)
+      // Never trust the event payload as state; refetch through the authorized
+      // server action.
+      void reconcileState()
     },
-    onHandoffRequested: (data: { roomId: string; status: string }) => {
-      if (data.roomId !== conversationId) return
-      setStatusNotice('Handoff requested — conversation is waiting for an agent')
-    },
-  }
+    [conversationId, reconcileState],
+  )
 
-  useDashboardPusher(domainId, conversationId, {
-    onMessageCreated: (data) => handlers.onMessageCreated(data),
-    onRoomUpdated: (data) => handlers.onRoomUpdated(data),
-    onHandoffRequested: (data) => handlers.onHandoffRequested(data),
+  const { connected } = useDashboardPusher(domainId, conversationId, {
+    onMessageCreated: handleMessageCreated,
+    onRoomUpdated: handleRoomUpdated,
+    onReconnect: reconcileAll,
   })
 
+  // `canCompose` is supplied by the parent so that only the assigned agent\n  // (or a domain owner) may reply to a LIVE conversation.
   return (
     <div className="flex-1 flex flex-col overflow-hidden border-r border-border">
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {!connected && (
+          <div className="text-[10px] text-muted-foreground text-center">
+            Realtime disconnected — reconnecting…
+          </div>
+        )}
         {statusNotice && (
           <div className="p-2 rounded bg-amber-50 text-amber-700 text-xs text-center border border-amber-100 mb-2">
             {statusNotice}
           </div>
         )}
-        {messages.length === 0 && realtimeConnected && !fetching ? (
+        {error && (
+          <div className="p-2 rounded bg-red-50 text-red-700 text-xs text-center border border-red-100 flex items-center justify-center gap-2">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="underline font-medium"
+              onClick={reconcileAll}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {messages.length === 0 && !fetching ? (
           <div className="flex items-center justify-center text-muted-foreground text-sm p-8">
             No messages yet
           </div>
@@ -116,17 +242,20 @@ export function ConversationRealtime({
         )}
       </div>
       <div className="border-t p-3 bg-muted/50">
-        {status === 'LIVE' && assignedToUserId ? (
+        {canCompose ? (
           <MessageComposer
             conversationId={conversationId}
             domainId={domainId}
-            disabled={disabled}
+            disabled={false}
+            onSent={reconcileMessages}
           />
         ) : (
           <div className="p-4 text-xs text-muted-foreground text-center bg-muted/50">
-            {status !== 'LIVE'
-              ? 'Agent replies are only available when the conversation is LIVE.'
-              : 'You are not the assigned agent for this conversation.'}
+            {status === 'CLOSED'
+              ? 'This conversation is closed. Messages cannot be sent.'
+              : status !== 'LIVE'
+                ? 'Agent replies are only available when the conversation is LIVE.'
+                : 'You are not the assigned agent for this conversation.'}
           </div>
         )}
       </div>

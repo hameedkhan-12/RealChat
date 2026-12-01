@@ -1,55 +1,77 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { rateLimit, getClientIp } from '@/lib/rate-limit'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// Upstash may or may not be installed; mock both modules so the test is deterministic.
 vi.mock('@upstash/redis', () => ({
-  Redis: vi.fn(),
+  Redis: class { constructor() {} },
 }))
+vi.mock('@upstash/ratelimit', () => {
+  const limitFn = vi.fn()
+  const RatelimitCtor = vi.fn().mockImplementation(() => ({ limit: limitFn }))
+  ;(RatelimitCtor as any).slidingWindow = vi.fn(() => ({}))
+  return { Ratelimit: RatelimitCtor, __limitFn: limitFn }
+})
 
-describe('getClientIp', () => {
-  it('uses the rightmost proxy IP when TRUSTED_PROXY_COUNT=1', () => {
-    const req = new Request('http://localhost/test', {
-      headers: { 'x-forwarded-for': '6.6.6.6, 1.2.3.4' },
-    })
-    vi.stubEnv('TRUSTED_PROXY_COUNT', '1')
-    expect(getClientIp(req)).toBe('1.2.3.4')
+import { getClientIp, rateLimit } from '@/lib/rate-limit'
+import * as rlMod from '@upstash/ratelimit'
+
+describe('rateLimit memory fallback (no Upstash configured)', () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs()
+    // Ensure Upstash is not configured so getRedis() returns null.
+    delete process.env.UPSTASH_REDIS_REST_URL
+    delete process.env.UPSTASH_REDIS_REST_TOKEN
+  })
+  afterEach(() => {
     vi.unstubAllEnvs()
   })
 
-  it('falls back to x-real-ip', () => {
-    const req = new Request('http://localhost/test', {
-      headers: { 'x-real-ip': '9.9.9.9' },
-    })
-    expect(getClientIp(req)).toBe('9.9.9.9')
+  it('permits up to the limit then rejects (failClosed=false)', async () => {
+    const key = 'mem:test:' + Math.random()
+    for (let i = 0; i < 3; i++) {
+      const r = await rateLimit(key, 3, 60, false)
+      expect(r.success).toBe(true)
+    }
+    const rejected = await rateLimit(key, 3, 60, false)
+    expect(rejected.success).toBe(false)
+    expect(rejected.remaining).toBe(0)
+  })
+
+  it('failClosed=true rejects immediately without memory fallback when Redis is unavailable', async () => {
+    const key = 'fc:test:' + Math.random()
+    const r = await rateLimit(key, 100, 60, true)
+    expect(r.success).toBe(false)
+    // And a subsequent call is still rejected (no counter was created).
+    const r2 = await rateLimit(key, 100, 60, true)
+    expect(r2.success).toBe(false)
+  })
+
+  it('resets the memory counter after the window elapses', async () => {
+    vi.useFakeTimers()
+    const key = 'reset:test:' + Math.random()
+    await rateLimit(key, 1, 1, false)
+    expect((await rateLimit(key, 1, 1, false)).success).toBe(false)
+    vi.advanceTimersByTime(1100)
+    expect((await rateLimit(key, 1, 1, false)).success).toBe(true)
+    vi.useRealTimers()
   })
 })
 
-describe('rateLimit', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
+describe('getClientIp', () => {
+  it('prefers x-vercel-forwarded-for', () => {
+    const req = new Request('http://x', { headers: { 'x-vercel-forwarded-for': '1.2.3.4' } })
+    expect(getClientIp(req)).toBe('1.2.3.4')
   })
 
-  it('allows requests under limit', async () => {
-    const result = await rateLimit('user-1', 5, 60)
-    expect(result.success).toBe(true)
-    expect(result.remaining).toBe(4)
+  it('uses the rightmost trusted proxy entry from x-forwarded-for', () => {
+    const req = new Request('http://x', {
+      headers: { 'x-forwarded-for': 'spoofed, 10.0.0.1, 10.0.0.2' },
+    })
+    // TRUSTED_PROXY_COUNT defaults to 1 -> the entry vouched for by the trusted proxy.
+    expect(getClientIp(req)).toBe('10.0.0.2')
   })
 
-  it('blocks requests over limit', async () => {
-    for (let i = 0; i < 5; i++) {
-      const r = await rateLimit('user-2', 5, 60)
-      expect(r.success).toBe(true)
-    }
-    const r = await rateLimit('user-2', 5, 60)
-    expect(r.success).toBe(false)
-    expect(r.remaining).toBe(0)
-  })
-
-  it('tracks different keys independently', async () => {
-    await rateLimit('user-a', 1, 60)
-    const r1 = await rateLimit('user-a', 1, 60)
-    expect(r1.success).toBe(false)
-
-    const r2 = await rateLimit('user-b', 1, 60)
-    expect(r2.success).toBe(true)
+  it('falls back to x-real-ip', () => {
+    const req = new Request('http://x', { headers: { 'x-real-ip': '9.9.9.9' } })
+    expect(getClientIp(req)).toBe('9.9.9.9')
   })
 })

@@ -199,6 +199,7 @@ model CustomerResponses {
   @@unique([roomId, stepKey])                      // NEW: compound constraint for idempotent upsert
   @@index([customerId])
   @@index([roomId])
+  @@index([roomId, createdAt])
 }
 
 model ChatRoom {
@@ -208,6 +209,7 @@ model ChatRoom {
   status             ChatRoomStatus @default(BOT)
   currentStepKey     String?
   sessionTokenHash   String?        @unique                        // now UNIQUE
+  idempotencyKey     String?
   assignedToUserId   String?        @db.Uuid
   consentAt          DateTime?
   locale             String?
@@ -232,6 +234,10 @@ model ChatRoom {
   @@index([domainId, status])
   @@index([status, lastActivityAt])
   @@index([domainId, status, lastActivityAt])
+  @@index([domainId, lastActivityAt(sort: Desc), id(sort: Asc)])
+  @@index([assignedToUserId])
+  @@index([status, updatedAt])
+  @@unique([domainId, idempotencyKey])
 }
 
 model ChatMessage {
@@ -242,6 +248,7 @@ model ChatMessage {
   kind         String?
   metadata     Json?
   senderUserId String?    @db.Uuid
+  idempotencyKey String?
   seen         Boolean    @default(false)
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
@@ -249,6 +256,7 @@ model ChatMessage {
   chatRoom   ChatRoom @relation(fields: [chatRoomId], references: [id], onDelete: Cascade)
   senderUser User?    @relation("AgentMessages", fields: [senderUserId], references: [id], onDelete: SetNull)
 
+  @@unique([chatRoomId, idempotencyKey])
   @@index([chatRoomId, createdAt])
 }
 
@@ -355,4 +363,5 @@ model DomainInvite {
 
   @@index([domainId])
   @@index([email])
+  @@index([expiresAt])
 }

@@ -4,12 +4,15 @@ import { handle, readJson, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireDomainAccess } from '@/lib/auth'
 import { z } from 'zod'
-import { createAgentMessage } from '@/server/conversation-ownership'
+import { createAgentMessage, publishMessageCreated } from '@/server/conversation-ownership'
 
 const AgentMessageBody = z.object({
   domainId: z.string().uuid(),
   chatRoomId: z.string().uuid(),
   content: z.string().trim().min(1).max(2000),
+  // Optional client-generated key so a retried send does not duplicate the
+  // message. The unique (chatRoomId, idempotencyKey) constraint is the backstop.
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
 })
 
 export const POST = handle(async (req: Request): Promise<NextResponse> => {
@@ -19,13 +22,24 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
 
   const input = await readJson(req, AgentMessageBody, 16_384)
 
+  // Membership is checked against the claimed domain; the service then proves
+  // the room actually belongs to that same domain.
   const { user } = await requireDomainAccess(input.domainId, 'AGENT')
 
-  // Atomic: ownership check + message insert + lastActivityAt update all in one
-  // transaction. Ownership cannot change between check and insert.
+  // Atomic: row lock + tenant/ownership/status validation + message insert.
   const message = await client.$transaction(async (tx) => {
-    return createAgentMessage(tx, input.chatRoomId, user.id, input.content)
-  })
+    return createAgentMessage(tx, {
+      roomId: input.chatRoomId,
+      domainId: input.domainId,
+      clerkUserId: user.id,
+      content: input.content,
+      idempotencyKey: input.idempotencyKey,
+    })
+  }, { maxWait: 10_000, timeout: 15_000 })
+
+  // Only after the transaction has committed. Publishes to the room channel
+  // (open transcript) and the domain channel (inbox).
+  await publishMessageCreated(input.chatRoomId, message.id, input.domainId)
 
   return NextResponse.json({ ok: true, message })
 })

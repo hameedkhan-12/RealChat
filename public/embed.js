@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var script = document.currentScript;
+  var script = document.currentScript || document.querySelector('script[data-key][src*="embed.js"]');
   if (!script || !script.src) return;
   var key = script.getAttribute('data-key');
   if (!key || !/^[0-9a-f]{32,64}$/i.test(key)) return;

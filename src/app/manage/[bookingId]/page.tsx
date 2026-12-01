@@ -1,4 +1,5 @@
 import { client } from '@/lib/prisma'
+import { hashToken, safeEqual } from '@/lib/session'
 import { CancelAppointmentForm } from './cancel-appointment-form'
 
 export default async function ManagePage({
@@ -24,15 +25,22 @@ export default async function ManagePage({
       endsAt: true,
       visitorTimezone: true,
       cancelledAt: true,
+      manageTokenHash: true,
       domain: { select: { name: true, timezone: true } },
     },
   })
 
-  if (!booking) {
+  // A valid, unexpired manage token is required to reveal any booking details
+  // (the URL alone must not leak the visitor's name, email or phone).
+  const tokenValid =
+    !!booking && !!token && !!booking.manageTokenHash && safeEqual(hashToken(token), booking.manageTokenHash)
+
+  if (!booking || !tokenValid) {
     return (
       <html>
-        <body>
-          <p>Booking not found.</p>
+        <body style={{ fontFamily: 'system-ui, sans-serif', padding: '2rem', lineHeight: 1.5 }}>
+          <h1>Appointment link invalid</h1>
+          <p>This management link is missing or has expired. Please use the link from your confirmation email.</p>
         </body>
       </html>
     )
@@ -42,7 +50,7 @@ export default async function ManagePage({
   const startLabel = booking.startsAt.toLocaleString(undefined, { timeZone: tz })
   const endLabel = booking.endsAt.toLocaleString(undefined, { timeZone: tz })
 
-  const canCancel = booking.status === 'CONFIRMED' && !booking.cancelledAt && !!token
+  const canCancel = booking.status === 'CONFIRMED' && !booking.cancelledAt
 
   return (
     <html>
@@ -67,8 +75,6 @@ export default async function ManagePage({
         {booking.cancelledAt && <p><strong>Cancelled at:</strong> {new Date(booking.cancelledAt).toLocaleString()}</p>}
         {canCancel ? (
           <CancelAppointmentForm bookingId={booking.id} token={token} />
-        ) : token === '' ? (
-          <p style={{ marginTop: '1rem', color: '#dc2626' }}>Add <code>?token=MANAGE_TOKEN</code> to this URL to enable cancellation.</p>
         ) : (
           <p style={{ marginTop: '1rem', color: '#666' }}>This appointment cannot be cancelled.</p>
         )}
