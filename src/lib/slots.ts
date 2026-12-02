@@ -13,7 +13,7 @@ import {
 export type TimeSlot = {
   start: Date // UTC
   end: Date   // UTC
-  startLocal: string // HH:mm in tenant tz
+  startLocal: string // hh:mm AM/PM in tenant tz
   endLocal: string
   dateLocal: string  // YYYY-MM-DD in tenant tz
   available: boolean
@@ -24,6 +24,15 @@ export type AvailabilityRule = {
   startMinute: number // minutes from midnight
   endMinute: number
 }
+
+/**
+ * Business hours used until a tenant saves their own schedule.
+ * Without this, a newly created domain has no rules and the widget can
+ * never offer a slot, which looks like a broken booking flow.
+ */
+export const DEFAULT_AVAILABILITY_RULES: AvailabilityRule[] = [1, 2, 3, 4, 5].map(
+  (weekday) => ({ weekday, startMinute: 9 * 60, endMinute: 17 * 60 })
+)
 
 export type AvailabilityException = {
   date: Date // YYYY-MM-DD in tenant tz
@@ -57,11 +66,13 @@ export async function generateAvailableSlots(
 
   const pad = (n: number) => n.toString().padStart(2, '0')
 
-  // Fetch availability rules
-  const rules = await client.availabilityRule.findMany({
+  // Fetch availability rules. If the tenant has not configured any yet,
+  // fall back to default business hours so booking still works.
+  const storedRules = await client.availabilityRule.findMany({
     where: { domainId },
     select: { weekday: true, startMinute: true, endMinute: true },
   })
+  const rules = storedRules.length > 0 ? storedRules : DEFAULT_AVAILABILITY_RULES
 
   // Fetch exceptions (closed dates), keyed by calendar date in the tenant's timezone.
   // @db.Date values are calendar dates; read their UTC components directly so a tenant

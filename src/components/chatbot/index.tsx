@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { X, Send, Maximize2, User } from 'lucide-react'
+import { SlotPickerDrawer } from './slot-picker-drawer'
 
 type Props = {
   publicKey?: string
@@ -127,6 +128,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, lang }: Props) {
     flow, locale, realtimeConnected,
     bookingOpen, bookingLoading, bookingError, bookingSlots, bookingSelected,
     bookingSubmitting, bookingConfirmed, closeBooking, selectBookingSlot, submitBooking,
+    openBooking,
   } = useChatBot({ publicKey, pageUrl, utm, locale: lang })
 
   const brand = config?.brand
@@ -143,11 +145,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, lang }: Props) {
   const handoffEnabled = config?.features.handoff !== false
   const bookingEnabled = config?.features.booking !== false
   const consentRequired = !consentGiven
-  const bookingDays = bookingSlots.reduce<Record<string, typeof bookingSlots>>((acc, slot) => {
-    if (!acc[slot.dateLocal]) acc[slot.dateLocal] = []
-    acc[slot.dateLocal].push(slot)
-    return acc
-  }, {})
+  const bookingSlotOpen = bookingOpen && !bookingSelected && !bookingConfirmed
 
   const [turnstileWidgetId, setTurnstileWidgetId] = useState<number | null>(null)
   const [bookingName, setBookingName] = useState('')
@@ -277,7 +275,20 @@ export default function ChatWidget({ publicKey, pageUrl, utm, lang }: Props) {
         )}
       </div>
 
-      {expanded && bookingOpen && (
+      <SlotPickerDrawer
+        open={expanded && bookingSlotOpen}
+        onOpenChange={(next) => {
+          if (!next) closeBooking()
+        }}
+        slots={bookingSlots}
+        loading={bookingLoading}
+        error={bookingError}
+        timezone={config?.domain.timezone}
+        onSelectSlot={(slot) => selectBookingSlot(slot)}
+        onRetry={openBooking}
+      />
+
+      {expanded && bookingOpen && (bookingSelected || bookingConfirmed) && (
         <div dir={isRTL ? 'rtl' : 'ltr'} className="fixed z-[2147483647] w-[460px] h-[660px] max-w-[92vw] max-h-[92vh] flex flex-col" style={winPosStyle}>
           <div className="flex flex-col h-full border border-neutral-200/80 shadow-2xl rounded-2xl overflow-hidden bg-white">
             <div className="px-4 py-3 flex items-center gap-3 border-b border-neutral-200/80 shrink-0">
@@ -285,8 +296,12 @@ export default function ChatWidget({ publicKey, pageUrl, utm, lang }: Props) {
                 <X className="w-4 h-4" />
               </button>
               <div className="flex-1 min-w-0">
-                <span className="font-bold text-sm text-neutral-900">Book a call</span>
-                <p className="text-[10.5px] text-neutral-600">Choose a time that works for you</p>
+                <span className="font-bold text-sm text-neutral-900">
+                  {bookingConfirmed ? 'Appointment booked' : 'Your details'}
+                </span>
+                <p className="text-[10.5px] text-neutral-600">
+                  {bookingConfirmed ? 'A confirmation email is on its way' : 'Confirm your booking'}
+                </p>
               </div>
             </div>
             <div className="flex-1 overflow-y-auto p-4">
@@ -342,42 +357,13 @@ export default function ChatWidget({ publicKey, pageUrl, utm, lang }: Props) {
                     </button>
                   </div>
                 </form>
-              ) : (
-                <>
-                  {bookingError && <p className="mb-3 text-[12px] text-red-600">{bookingError}</p>}
-                  {bookingLoading ? (
-                    <p className="text-[12.5px] text-neutral-500">Loading available times…</p>
-                  ) : Object.keys(bookingDays).length === 0 ? (
-                    <p className="text-[12.5px] text-neutral-500">No open slots in the next two weeks. Please try again later.</p>
-                  ) : (
-                    <div className="flex flex-col gap-4">
-                      {Object.entries(bookingDays).map(([date, slots]) => (
-                        <div key={date}>
-                          <p className="text-[11px] font-bold text-neutral-900 mb-1.5">{date}</p>
-                          <div className="grid grid-cols-3 gap-2">
-                            {slots.map((slot) => (
-                              <button
-                                key={slot.start}
-                                type="button"
-                                onClick={() => selectBookingSlot(slot)}
-                                className="py-1.5 px-2 text-xs rounded-xl border border-neutral-200 hover:border-black hover:bg-neutral-50"
-                              >
-                                {slot.startLocal}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
+              ) : null}
             </div>
           </div>
         </div>
       )}
 
-      {expanded && !bookingOpen && (
+      {expanded && (!bookingOpen || bookingSlotOpen) && (
         <div dir={isRTL ? 'rtl' : 'ltr'} className="fixed z-[2147483647] w-[460px] h-[660px] max-w-[92vw] max-h-[92vh] flex flex-col" style={winPosStyle}>
           <div className="flex flex-col h-full border border-neutral-200/80 shadow-2xl rounded-2xl overflow-hidden bg-white">
             <div className="px-4 py-3 flex items-center gap-3 border-b border-neutral-200/80 shrink-0">

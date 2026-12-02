@@ -83,10 +83,14 @@ export function localToUTC(timezone: string, year: number, month: number, day: n
 /**
  * Format a date for display in the visitor's timezone.
  */
-export function formatLocalTime(timezone: string, utcDate: Date, opts?: { includeDate?: boolean }): string {
+export function formatLocalTime(
+  timezone: string,
+  utcDate: Date,
+  opts?: { includeDate?: boolean; includeWeekday?: boolean }
+): string {
   return new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
-    weekday: 'short',
+    ...(opts?.includeWeekday ? { weekday: 'short' } : {}),
     ...(opts?.includeDate ? { month: 'short', day: 'numeric' } : {}),
     hour: '2-digit',
     minute: '2-digit',

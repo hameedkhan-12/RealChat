@@ -55,6 +55,18 @@ describe('timezone utilities', () => {
     })
   })
 
+  describe('formatLocalTime', () => {
+    it('formats only the time by default', () => {
+      const utc = new Date(Date.UTC(2026, 5, 15, 15, 0, 0))
+      expect(formatLocalTime('UTC', utc)).toBe('03:00 PM')
+    })
+
+    it('includes the weekday only when requested', () => {
+      const utc = new Date(Date.UTC(2026, 5, 15, 15, 0, 0))
+      expect(formatLocalTime('UTC', utc, { includeWeekday: true })).toContain('Mon')
+    })
+  })
+
   describe('formatLocalDate', () => {
     it('formats date in local timezone', () => {
       const utc = new Date(Date.UTC(2026, 5, 15, 3, 0, 0)) // June 15, 03:00 UTC

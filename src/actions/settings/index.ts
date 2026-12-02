@@ -10,6 +10,7 @@ import { csvRow } from '@/lib/csv'
 import { EmailSchema, FlowStepUpsertSchema } from '@/lib/validation'
 import { hashToken } from '@/lib/session'
 import { normalizeOrigins } from '@/lib/origins'
+import { DEFAULT_AVAILABILITY_RULES } from '@/lib/slots'
 import crypto from 'crypto'
 
 const generatePublicKey = () => crypto.randomBytes(18).toString('hex')
@@ -44,6 +45,7 @@ export const onIntegrateDomain = async (
         timezone: timezone ?? 'UTC',
         members: { create: { userId: dbUser.id, role: 'OWNER' } },
         chatBot: { create: { welcomeMessage: 'Hi! How can we help you today?' } },
+        availabilityRules: { create: DEFAULT_AVAILABILITY_RULES },
         flowSteps: {
           create: [
             { position: 1, key: 'buy_or_rent', type: 'CHOICE', prompt: 'Are you looking to buy or rent a property?', options: [{ label: 'Buy', value: 'buy', nextStepKey: 'property_type' }, { label: 'Rent', value: 'rent', nextStepKey: 'property_type' }], required: true, mapsTo: 'NONE', isActive: true },
@@ -405,7 +407,16 @@ export const onRemoveTeamMember = async (domainId: string, memberId: string): Pr
 export const onGetAvailability = async (domainId: string): Promise<ActionResult> => {
   await requireDomainAccess(domainId)
   try {
-    const rules = await client.availabilityRule.findMany({ where: { domainId }, orderBy: { weekday: 'asc' } })
+    let rules = await client.availabilityRule.findMany({ where: { domainId }, orderBy: { weekday: 'asc' } })
+    // Domains created before defaults existed start with no rules. Persist the
+    // defaults so the editor and the widget agree on the same schedule.
+    if (rules.length === 0) {
+      await client.availabilityRule.createMany({
+        data: DEFAULT_AVAILABILITY_RULES.map((rule) => ({ domainId, ...rule })),
+        skipDuplicates: true,
+      })
+      rules = await client.availabilityRule.findMany({ where: { domainId }, orderBy: { weekday: 'asc' } })
+    }
     const exceptions = await client.availabilityException.findMany({ where: { domainId }, orderBy: { date: 'asc' } })
     const settings = await client.domain.findUnique({ where: { id: domainId }, select: { slotMinutes: true, bufferMinutes: true, minNoticeHours: true, maxDaysAhead: true, timezone: true } })
     return { ok: true, data: { rules, exceptions, settings } }

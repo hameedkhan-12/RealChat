@@ -39,6 +39,20 @@ describe('generateAvailableSlots', () => {
     expect(slots[0].available).toBe(true)
   })
 
+  it('falls back to default business hours when no rules are configured', async () => {
+    vi.mocked(client.availabilityRule.findMany).mockResolvedValue([])
+    vi.mocked(client.availabilityException.findMany).mockResolvedValue([])
+    vi.mocked(client.booking.findMany).mockResolvedValue([])
+
+    const wednesday = nextWednesday()
+    const from = new Date(wednesday.getTime())
+    const to = new Date(wednesday.getTime() + 24 * 60 * 60 * 1000)
+
+    const slots = await generateAvailableSlots('domain-1', baseConfig, from, to)
+    expect(slots.length).toBeGreaterThan(0)
+    expect(slots[0].startLocal).toBe('09:00 AM')
+  })
+
   it('respects minNoticeHours', async () => {
     vi.mocked(client.availabilityRule.findMany).mockResolvedValue([
       { id: 'r1', domainId: 'domain-1', weekday: 3, startMinute: 0, endMinute: 1440 },
