@@ -296,6 +296,13 @@ describe('useChatBot session orchestrator', () => {
     act(() => result.current.retrySession())
     await waitFor(() => expect(result.current.sessionToken).toBe('new-token'))
     expect(sessionCalls(fetchMock)).toHaveLength(2)
+
+    // The idempotency key survives a failed creation so a retry can recover the
+    // token from a request whose response was lost.
+    const firstBody = JSON.parse((sessionCalls(fetchMock)[0] as any)[1].body)
+    const retryBody = JSON.parse((sessionCalls(fetchMock)[1] as any)[1].body)
+    expect(firstBody.idempotencyKey).toBeTruthy()
+    expect(retryBody.idempotencyKey).toBe(firstBody.idempotencyKey)
   })
 
   it('discards an invalid restored session and creates a new one', async () => {

@@ -1,0 +1,235 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { client } from '@/lib/prisma'
+import { createSessionToken } from '@/lib/session'
+import { POST } from '@/app/api/widget/booking/route'
+import {
+  uid,
+  seedDomain,
+  seedCustomer,
+  seedRoom,
+  seedBooking,
+  cleanup,
+} from './seed'
+
+function slotAt(daysAhead = 3, hour = 10): Date {
+  const d = new Date()
+  d.setUTCDate(d.getUTCDate() + daysAhead)
+  d.setUTCHours(hour, 0, 0, 0)
+  return d
+}
+
+function plusMinutes(date: Date, minutes: number): Date {
+  return new Date(date.getTime() + minutes * 60_000)
+}
+
+function bookingRequest(token: string, startsAt: Date, email: string) {
+  return new Request('http://localhost/api/widget/booking', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      startsAt: startsAt.toISOString(),
+      email,
+      name: 'Test Visitor',
+    }),
+  })
+}
+
+async function setupBookableDomain() {
+  const domain = await seedDomain()
+  // Open every day so tests do not depend on the weekday the suite runs.
+  await client.availabilityRule.createMany({
+    data: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+      domainId: domain.id,
+      weekday,
+      startMinute: 0,
+      endMinute: 24 * 60,
+    })),
+  })
+  const customer = await seedCustomer({ domainId: domain.id })
+  const { token, hash } = createSessionToken()
+  const room = await seedRoom({
+    id: uid(),
+    domainId: domain.id,
+    customerId: customer.id,
+    status: 'BOT',
+    sessionTokenHash: hash,
+    lastActivityAt: new Date(),
+  })
+  return { domain, customer, room, token }
+}
+
+describe('booking integrity (real PostgreSQL)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(async () => {
+    await cleanup()
+  })
+
+  it('creates one confirmed booking for a valid slot', async () => {
+    const { domain, token } = await setupBookableDomain()
+    const startsAt = slotAt()
+
+    const res = await POST(bookingRequest(token, startsAt, 'valid@example.com'))
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ ok: true })
+    const count = await client.booking.count({
+      where: { domainId: domain.id, status: 'CONFIRMED', startsAt },
+    })
+    expect(count).toBe(1)
+  })
+
+  it('rejects an overlapping confirmed booking with 409 SLOT_UNAVAILABLE', async () => {
+    const { domain, token } = await setupBookableDomain()
+    const startsAt = slotAt()
+    await seedBooking({
+      domainId: domain.id,
+      startsAt,
+      endsAt: plusMinutes(startsAt, 30),
+      email: 'existing@example.com',
+    })
+
+    const res = await POST(bookingRequest(token, startsAt, 'second@example.com'))
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({
+      ok: false,
+      error: 'SLOT_UNAVAILABLE',
+    })
+    const count = await client.booking.count({
+      where: { domainId: domain.id, status: 'CONFIRMED' },
+    })
+    expect(count).toBe(1)
+  })
+
+  it('allows different domains to book the same time', async () => {
+    const a = await setupBookableDomain()
+    const b = await setupBookableDomain()
+    const startsAt = slotAt()
+
+    const [resA, resB] = await Promise.all([
+      POST(bookingRequest(a.token, startsAt, 'a@example.com')),
+      POST(bookingRequest(b.token, startsAt, 'b@example.com')),
+    ])
+
+    expect(resA.status).toBe(200)
+    expect(resB.status).toBe(200)
+    expect(
+      await client.booking.count({
+        where: { status: 'CONFIRMED', startsAt, domainId: { in: [a.domain.id, b.domain.id] } },
+      })
+    ).toBe(2)
+  })
+
+  it('does not let a cancelled booking block a new confirmed booking', async () => {
+    const { domain, token } = await setupBookableDomain()
+    const startsAt = slotAt()
+    await seedBooking({
+      domainId: domain.id,
+      startsAt,
+      endsAt: plusMinutes(startsAt, 30),
+      status: 'CANCELLED',
+    })
+
+    const res = await POST(bookingRequest(token, startsAt, 'new@example.com'))
+
+    expect(res.status).toBe(200)
+  })
+
+  it.each(['COMPLETED', 'NO_SHOW'] as const)(
+    'does not let a %s booking block a new confirmed booking',
+    async (status) => {
+      const { domain, token } = await setupBookableDomain()
+      const startsAt = slotAt()
+      await seedBooking({
+        domainId: domain.id,
+        startsAt,
+        endsAt: plusMinutes(startsAt, 30),
+        status,
+      })
+
+      const res = await POST(bookingRequest(token, startsAt, 'new@example.com'))
+
+      expect(res.status).toBe(200)
+    }
+  )
+
+  it('allows adjacent bookings with half-open intervals', async () => {
+    const { domain, token } = await setupBookableDomain()
+    const startsAt = slotAt()
+    await seedBooking({
+      domainId: domain.id,
+      startsAt: plusMinutes(startsAt, -30),
+      endsAt: startsAt,
+    })
+
+    const res = await POST(bookingRequest(token, startsAt, 'adjacent@example.com'))
+
+    expect(res.status).toBe(200)
+  })
+
+  it('lets exactly one of two simultaneous overlapping requests succeed', async () => {
+    const { domain, token } = await setupBookableDomain()
+    const startsAt = slotAt()
+
+    const [resA, resB] = await Promise.all([
+      POST(bookingRequest(token, startsAt, 'race-a@example.com')),
+      POST(bookingRequest(token, startsAt, 'race-b@example.com')),
+    ])
+
+    const statuses = [resA.status, resB.status].sort()
+    expect(statuses).toEqual([200, 409])
+
+    const loser = resA.status === 409 ? resA : resB
+    await expect(loser.json()).resolves.toMatchObject({
+      ok: false,
+      error: 'SLOT_UNAVAILABLE',
+    })
+
+    const confirmed = await client.booking.count({
+      where: { domainId: domain.id, status: 'CONFIRMED', startsAt },
+    })
+    expect(confirmed).toBe(1)
+
+    // The losing transaction must not leave a partial customer record.
+    const losingEmail = resA.status === 409 ? 'race-a@example.com' : 'race-b@example.com'
+    expect(
+      await client.customer.count({
+        where: { domainId: domain.id, email: losingEmail },
+      })
+    ).toBe(0)
+  })
+
+  it('rejects a direct overlapping insert that bypasses the API', async () => {
+    const { domain } = await setupBookableDomain()
+    const startsAt = slotAt()
+    await seedBooking({
+      domainId: domain.id,
+      startsAt,
+      endsAt: plusMinutes(startsAt, 30),
+    })
+
+    await expect(
+      client.booking.create({
+        data: {
+          domainId: domain.id,
+          startsAt: plusMinutes(startsAt, 15),
+          endsAt: plusMinutes(startsAt, 45),
+          status: 'CONFIRMED',
+        },
+      })
+    ).rejects.toThrow(/Booking_no_overlapping_confirmed|exclusion/i)
+
+    const rows = await client.$queryRaw<Array<{ count: number }>>`
+      SELECT count(*)::int AS count
+      FROM pg_constraint
+      WHERE conname = 'Booking_no_overlapping_confirmed'
+    `
+    expect(rows[0]?.count).toBe(1)
+  })
+})

@@ -1,5 +1,6 @@
 import { onGetLeads } from '@/actions/settings'
 import { onGetKnowledgeItems, onUpsertKnowledgeItem, onDeleteKnowledgeItem } from '@/actions/knowledge'
+import { onGetRealEstateProjects } from '@/actions/projects'
 import { onGetAllAccountDomains } from '@/actions/settings'
 import InfoBar from '@/components/infobar'
 import { KnowledgeClient } from './knowledge-client'
@@ -23,10 +24,21 @@ export default async function KnowledgePage({
   }
 
   let items: any[] = []
+  let projects: Array<{ id: string; name: string; status: string }> = []
   if (domainId) {
-    const res = await onGetKnowledgeItems(domainId)
+    const [res, projectRes] = await Promise.all([
+      onGetKnowledgeItems(domainId),
+      onGetRealEstateProjects(domainId),
+    ])
     if (res?.ok) {
       items = (res.data as any).items || []
+    }
+    if (projectRes?.ok) {
+      projects = ((projectRes.data as any).projects || []).map((p: any) => ({
+        id: p.id,
+        name: p.name,
+        status: p.status,
+      }))
     }
   }
 
@@ -34,7 +46,13 @@ export default async function KnowledgePage({
     <>
       <InfoBar />
       <div className="overflow-y-auto w-full chat-window flex-1 h-0">
-        <KnowledgeClient key={domainId} domainId={domainId} domains={domains} initialItems={items} />
+        <KnowledgeClient
+          key={domainId}
+          domainId={domainId}
+          domains={domains}
+          initialItems={items}
+          projects={projects}
+        />
       </div>
     </>
   )

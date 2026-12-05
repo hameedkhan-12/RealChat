@@ -32,6 +32,20 @@ export default async function ConversationDetailPage({
       lastActivityAt: true,
       createdAt: true,
       flowCompletedAt: true,
+      project: { select: { id: true, name: true, type: true, status: true } },
+      qualification: {
+        select: {
+          id: true,
+          propertyType: true,
+          budget: true,
+          purpose: true,
+          timeline: true,
+          contactPreference: true,
+          status: true,
+          notes: true,
+          updatedAt: true,
+        },
+      },
     },
   })
 
@@ -101,6 +115,10 @@ export default async function ConversationDetailPage({
             }}
             questions={questions}
             flowCompletedAt={room.flowCompletedAt}
+            roomId={room.id}
+            project={room.project}
+            qualification={room.qualification}
+            canEditQualification={true}
           />
         </div>
       </div>

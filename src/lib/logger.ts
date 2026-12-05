@@ -14,8 +14,9 @@ function redact(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (/email|phone|name|message|token|secret|password/i.test(k)) out[k] = '[redacted]'
-      else out[k] = redact(v)
+      if (/email|phone|name|message|token|secret|password|authorization|cookie|api[-_]?key/i.test(k)) {
+        out[k] = '[redacted]'
+      } else out[k] = redact(v)
     }
     return out
   }

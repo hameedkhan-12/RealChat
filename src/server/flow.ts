@@ -4,6 +4,15 @@ import { Prisma } from '@prisma/client'
 
 export type StepType = 'CHOICE' | 'MULTI_CHOICE' | 'TEXT' | 'NUMBER' | 'EMAIL' | 'PHONE'
 
+export type QualificationField =
+  | 'NONE'
+  | 'PROJECT'
+  | 'PROPERTY_TYPE'
+  | 'BUDGET'
+  | 'PURPOSE'
+  | 'TIMELINE'
+  | 'CONTACT_PREFERENCE'
+
 export type FlowStep = {
   id: string
   key: string
@@ -12,12 +21,18 @@ export type FlowStep = {
   options: { label: string; value: string; nextStepKey?: string }[] | null
   required: boolean
   mapsTo: 'NONE' | 'NAME' | 'EMAIL' | 'PHONE'
+  qualificationField: QualificationField
 }
 
 export type FlowAnswer = string | string[] | number | boolean | null | undefined
 
 export type FlowAdvanceResult = {
-  kind: 'step' | 'complete'
+  /**
+   * `config-changed` means the room points at a step that no longer exists in
+   * the active flow. Callers must not restart the questionnaire from step one;
+   * they should surface a stable configuration error instead.
+   */
+  kind: 'step' | 'complete' | 'config-changed'
   /** The step that was just answered (null when no answer was processed). */
   answeredStep: FlowStep | null
   /** The step the visitor should see next (null when complete). */
@@ -27,7 +42,16 @@ export type FlowAdvanceResult = {
   step?: FlowStep
 }
 
-function normalizeStep(s: { id: string; key: string; type: string; prompt: string; options: any; required: boolean; mapsTo: string }): FlowStep {
+function normalizeStep(s: {
+  id: string
+  key: string
+  type: string
+  prompt: string
+  options: any
+  required: boolean
+  mapsTo: string
+  qualificationField: string
+}): FlowStep {
   return {
     id: s.id,
     key: s.key,
@@ -36,20 +60,30 @@ function normalizeStep(s: { id: string; key: string; type: string; prompt: strin
     options: Array.isArray(s.options) ? (s.options as { label: string; value: string; nextStepKey?: string }[]) : null,
     required: s.required,
     mapsTo: s.mapsTo as 'NONE' | 'NAME' | 'EMAIL' | 'PHONE',
+    qualificationField: s.qualificationField as QualificationField,
   }
 }
 
-function isValidAnswer(type: StepType, answer: FlowAnswer, options: { value: string }[] | null): boolean {
+function isValidAnswer(step: FlowStep, answer: FlowAnswer): boolean {
   if (answer === undefined || answer === null) return true // absence handled by required check
   const values = Array.isArray(answer) ? answer : [String(answer)]
-  switch (type) {
+
+  // Project options are generated from the tenant's live, active projects at
+  // configuration time. They are NOT persisted as the step's static options,
+  // so validate the shape here and let the message route validate the chosen
+  // project against the current domain inside the transaction.
+  if (step.qualificationField === 'PROJECT') {
+    return values.length === 1 && values[0].trim().length > 0
+  }
+
+  switch (step.type) {
     case 'CHOICE':
-      return values.length === 1 && !!options && options.some((o) => o.value === values[0])
+      return values.length === 1 && !!step.options && step.options.some((o) => o.value === values[0])
     case 'MULTI_CHOICE':
       return (
         values.length > 0 &&
-        !!options &&
-        values.every((v) => options.some((o) => o.value === v))
+        !!step.options &&
+        values.every((v) => step.options!.some((o) => o.value === v))
       )
     case 'EMAIL': {
       const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -74,32 +108,51 @@ function isValidAnswer(type: StepType, answer: FlowAnswer, options: { value: str
  * Optional steps with no answer are skipped.
  * Runs inside an optional transaction client `tx` for atomicity.
  */
+export async function getFlowStepsForTx(
+  tx: Prisma.TransactionClient,
+  domainId: string
+): Promise<FlowStep[]> {
+  const steps = await tx.flowStep.findMany({
+    where: { domainId, isActive: true },
+    orderBy: { position: 'asc' },
+    select: {
+      id: true,
+      key: true,
+      type: true,
+      prompt: true,
+      options: true,
+      required: true,
+      mapsTo: true,
+      qualificationField: true,
+    },
+  })
+  return steps.map(normalizeStep)
+}
+
 export async function advanceFlow(
   tx: Prisma.TransactionClient,
   domainId: string,
   currentStepKey: string | null,
-  answer?: FlowAnswer
+  answer?: FlowAnswer,
+  preloadedSteps?: FlowStep[]
 ): Promise<FlowAdvanceResult> {
-  const steps = await tx.flowStep.findMany({
-    where: { domainId, isActive: true },
-    orderBy: { position: 'asc' },
-    select: { id: true, key: true, type: true, prompt: true, options: true, required: true, mapsTo: true },
-  })
+  const normalized = preloadedSteps ?? (await getFlowStepsForTx(tx, domainId))
 
-  if (steps.length === 0) {
-    return { kind: 'complete', answeredStep: null, nextStep: null, completed: true }
-  }
-
-  const normalized = steps.map(normalizeStep)
-
-  // No current step -> start at first step
+  // No current step -> start at the first configured step. An empty flow is
+  // already complete.
   if (!currentStepKey) {
+    if (normalized.length === 0) {
+      return { kind: 'complete', answeredStep: null, nextStep: null, completed: true }
+    }
     return { kind: 'step', answeredStep: null, nextStep: normalized[0], completed: false, step: normalized[0] }
   }
 
   const currentIndex = normalized.findIndex((s) => s.key === currentStepKey)
   if (currentIndex === -1) {
-    return { kind: 'step', answeredStep: null, nextStep: normalized[0], completed: false, step: normalized[0] }
+    // The room points at a step that was deleted or deactivated. Do not fall
+    // back to the first step: that would silently restart the questionnaire and
+    // could overwrite the visitor's answers.
+    return { kind: 'config-changed', answeredStep: null, nextStep: null, completed: false }
   }
 
   const current = normalized[currentIndex]
@@ -118,7 +171,7 @@ export async function advanceFlow(
   }
 
   // Validate the provided answer
-  if (!isValidAnswer(current.type, answer, current.options)) {
+  if (!isValidAnswer(current, answer)) {
     return { kind: 'step', answeredStep: null, nextStep: current, completed: false, step: current }
   }
 
@@ -145,7 +198,16 @@ export async function getFlowSteps(domainId: string): Promise<FlowStep[]> {
   const steps = await client.flowStep.findMany({
     where: { domainId, isActive: true },
     orderBy: { position: 'asc' },
-    select: { id: true, key: true, type: true, prompt: true, options: true, required: true, mapsTo: true },
+    select: {
+      id: true,
+      key: true,
+      type: true,
+      prompt: true,
+      options: true,
+      required: true,
+      mapsTo: true,
+      qualificationField: true,
+    },
   })
   return steps.map(normalizeStep)
 }

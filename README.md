@@ -75,6 +75,7 @@ See `.env.example` for all required variables:
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile secret | No |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Cloudflare Turnstile site key | No |
 | `NEXT_PUBLIC_UPLOAD_CARE_PUBLIC_KEY` | Uploadcare public key | No |
+| `WIDGET_SESSION_TOKEN_KEY` | 32-byte key for encrypted session-token recovery | Production |
 | `SMTP_HOST` | SMTP host | No |
 | `SMTP_PORT` | SMTP port | No |
 | `SMTP_USER` | SMTP user | No |

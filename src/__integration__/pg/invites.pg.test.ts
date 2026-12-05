@@ -59,8 +59,16 @@ describe('agent invitation security (real PostgreSQL)', () => {
 
     const [r1, r2] = await Promise.all([acceptInvite(makeReq()), acceptInvite(makeReq())])
     const statuses = [r1.status, r2.status].sort()
-    // One 200, one 409 (TOKEN_ALREADY_USED) — never two successes.
-    expect(statuses).toEqual([200, 409])
+    // Exactly one success. The loser is 409 when it loses the unique-membership
+    // race, or 403 when it reads the invitation after the winner committed and
+    // sees acceptedAt already set. Both are TOKEN_ALREADY_USED; never two wins.
+    expect(statuses[0]).toBe(200)
+    expect([403, 409]).toContain(statuses[1])
+    const loser = r1.status === 200 ? r2 : r1
+    await expect(loser.json()).resolves.toMatchObject({
+      ok: false,
+      error: 'TOKEN_ALREADY_USED',
+    })
 
     const memberships = await client.domainMember.count({ where: { domainId: domain.id } })
     // Owner + exactly one invitee membership.

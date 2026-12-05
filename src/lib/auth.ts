@@ -11,14 +11,24 @@ const roleRank: Record<MinRole, number> = { AGENT: 1, OWNER: 2 }
 export async function requireUser() {
   const clerk = await currentUser()
   if (!clerk) throw new AuthError('UNAUTHORIZED')
+  const email = clerk.primaryEmailAddress?.emailAddress ?? null
   let user = await client.user.findUnique({ where: { clerkId: clerk.id } })
   if (!user) {
     const fullname =
-      clerk.fullName ?? clerk.firstName ?? clerk.primaryEmailAddress?.emailAddress ?? 'User'
+      clerk.fullName ?? clerk.firstName ?? email ?? 'User'
     try {
-      user = await client.user.create({ data: { clerkId: clerk.id, fullname, type: 'owner' } })
+      user = await client.user.create({
+        data: { clerkId: clerk.id, fullname, email, type: 'owner' },
+      })
     } catch {
       user = await client.user.findUnique({ where: { clerkId: clerk.id } }) // lost a race
+    }
+  } else if (!user.email && email) {
+    // Backfill the reminder address for users created before P1.2.
+    try {
+      user = await client.user.update({ where: { id: user.id }, data: { email } })
+    } catch {
+      // A concurrent request may have written it first; the original row is fine.
     }
   }
   if (!user) throw new AuthError('UNAUTHORIZED')
@@ -34,7 +44,7 @@ export async function requireDomainAccess(domainId: string, minRole: MinRole = '
   return { user, membership }
 }
 
-type ResourceKind = 'chatRoom' | 'booking' | 'customer' | 'flowStep'
+type ResourceKind = 'chatRoom' | 'booking' | 'customer' | 'flowStep' | 'lead' | 'leadFollowUp'
 
 async function domainIdOf(kind: ResourceKind, id: string): Promise<string | null> {
   const select = { domainId: true } as const
@@ -43,6 +53,8 @@ async function domainIdOf(kind: ResourceKind, id: string): Promise<string | null
     case 'booking': return (await client.booking.findUnique({ where: { id }, select }))?.domainId ?? null
     case 'customer': return (await client.customer.findUnique({ where: { id }, select }))?.domainId ?? null
     case 'flowStep': return (await client.flowStep.findUnique({ where: { id }, select }))?.domainId ?? null
+    case 'lead': return (await client.lead.findUnique({ where: { id }, select }))?.domainId ?? null
+    case 'leadFollowUp': return (await client.leadFollowUp.findUnique({ where: { id }, select }))?.domainId ?? null
   }
 }
 

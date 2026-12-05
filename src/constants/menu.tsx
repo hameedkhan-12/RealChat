@@ -16,9 +16,12 @@ type SIDE_BAR_MENU_PROPS = { label: string; icon: React.ReactNode; path: string 
 export const SIDE_BAR_MENU: SIDE_BAR_MENU_PROPS[] = [
   { label: 'Dashboard', icon: <DashboardIcon />, path: 'dashboard' },
   { label: 'Conversations', icon: <ChatIcon />, path: 'conversations' },
+  { label: 'Projects', icon: <StarIcon />, path: 'projects' },
   { label: 'Flow Builder', icon: <BotIcon />, path: 'flow' },
   { label: 'Knowledge', icon: <DocumentsIcon />, path: 'knowledge' },
   { label: 'Leads', icon: <MoneyIcon />, path: 'leads' },
+  { label: 'Pipeline', icon: <DashboardIcon />, path: 'pipeline' },
+  { label: 'Follow-ups', icon: <CalIcon />, path: 'follow-ups' },
   { label: 'Team', icon: <PersonIcon />, path: 'team' },
   { label: 'Settings', icon: <SettingsIcon />, path: 'settings' },
   { label: 'Appointments', icon: <CalIcon />, path: 'appointments' },

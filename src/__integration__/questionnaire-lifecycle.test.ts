@@ -2,6 +2,15 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { client } from '@/lib/prisma'
 import { requireWidgetSession } from '@/lib/widget-auth'
 
+// State returned by the row-lock query. `setRoom` updates it so each test
+// controls the authoritative room state seen after `FOR UPDATE`.
+const lockedRoomState = vi.hoisted(() => ({
+  currentStepKey: null as string | null,
+  status: 'BOT',
+  consentAt: new Date() as Date | null,
+  flowCompletedAt: null as Date | null,
+}))
+
 vi.mock('@/lib/prisma', () => ({
   client: {
     chatRoom: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
@@ -11,6 +20,20 @@ vi.mock('@/lib/prisma', () => ({
     customer: { update: vi.fn() },
     chatBot: { findUnique: vi.fn() },
     knowledgeItem: { findMany: vi.fn() },
+    lead: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    leadStageHistory: { create: vi.fn() },
+    leadActivity: { create: vi.fn() },
+    $queryRaw: vi.fn(async () => [
+      {
+        id: 'room-1',
+        currentStepKey: lockedRoomState.currentStepKey,
+        projectId: null,
+        status: lockedRoomState.status,
+        customerId: 'cust-1',
+        consentAt: lockedRoomState.consentAt,
+        flowCompletedAt: lockedRoomState.flowCompletedAt,
+      },
+    ]),
     $transaction: vi.fn(async (cb) => cb(client)),
   },
 }))
@@ -51,6 +74,10 @@ function makeReq(kind: string, body: any) {
 }
 
 function setRoom(currentStepKey: string | null, consentAt = new Date(), status: string = 'BOT') {
+  lockedRoomState.currentStepKey = currentStepKey
+  lockedRoomState.status = status
+  lockedRoomState.consentAt = consentAt
+  lockedRoomState.flowCompletedAt = null
   vi.mocked(requireWidgetSession).mockResolvedValue({ room: { id: 'room-1', domainId: 'domain-1', customer: { id: 'cust-1' }, status: status as any, consentAt, currentStepKey } } as any)
 }
 
@@ -72,6 +99,18 @@ describe('questionnaire lifecycle', () => {
     ;(client.chatMessage.create as any).mockResolvedValue({ id: 'msg-1' })
     ;(client.chatBot.findUnique as any).mockResolvedValue({ bookingEnabled: true, handoffEnabled: true })
     ;(client.knowledgeItem.findMany as any).mockResolvedValue([])
+    ;(client.chatRoom.findUnique as any).mockResolvedValue({
+      id: 'room-1',
+      domainId: 'domain-1',
+      customerId: 'cust-1',
+      projectId: null,
+      assignedToUserId: null,
+      customer: { email: 'test@example.com', phone: null },
+    })
+    ;(client.lead.findUnique as any).mockResolvedValue(null)
+    ;(client.lead.create as any).mockResolvedValue({ id: 'lead-1' })
+    ;(client.leadStageHistory.create as any).mockResolvedValue({})
+    ;(client.leadActivity.create as any).mockResolvedValue({})
   })
 
   it('advances through flow on valid answers', async () => {
@@ -148,7 +187,7 @@ describe('questionnaire lifecycle', () => {
   it('is idempotent on duplicate answer (no unique constraint crash)', async () => {
     const { POST } = await import('@/app/api/widget/message/route')
     setRoom('step1')
-    ;(client.customerResponses.findUnique as any).mockResolvedValue({ id: 'cr-1', customerId: 'cust-1', stepKey: 'step1' })
+    ;(client.customerResponses.findUnique as any).mockResolvedValue({ id: 'cr-1', customerId: 'cust-1', stepKey: 'step1', answered: 'buy' })
     const res = await POST(makeReq('FLOW_ANSWER', { stepKey: 'step1', answer: 'buy' }))
     expect(res.status).toBe(200)
     const json = await res.json()

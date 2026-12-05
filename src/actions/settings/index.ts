@@ -179,7 +179,7 @@ export const onUpdateDomain = async (id: string, name: string): Promise<ActionRe
 }
 
 export const onChatBotImageUpdate = async (id: string, icon: string): Promise<ActionResult> => {
-  await requireDomainAccess(id)
+  await requireDomainAccess(id, 'OWNER')
   try {
     const domain = await client.domain.update({
       where: { id },
@@ -269,7 +269,7 @@ export const onGetAllHelpDeskQuestions = async (id: string): Promise<ActionResul
 }
 
 export const onCreateFilterQuestions = async (id: string, question: string): Promise<ActionResult> => {
-  await requireDomainAccess(id)
+  await requireDomainAccess(id, 'OWNER')
   try {
     await client.filterQuestions.create({ data: { domainId: id, question } })
     const questions = await client.filterQuestions.findMany({ where: { domainId: id }, select: { id: true, question: true } })
@@ -444,7 +444,7 @@ export const onSetAvailabilityRule = async (domainId: string, weekday: number, s
 }
 
 export const onDeleteAvailabilityRule = async (domainId: string, weekday: number): Promise<ActionResult> => {
-  await requireDomainAccess(domainId)
+  await requireDomainAccess(domainId, 'OWNER')
   try {
     const existing = await client.availabilityRule.findFirst({ where: { domainId, weekday } })
     if (existing) await client.availabilityRule.delete({ where: { id: existing.id } })
@@ -456,7 +456,7 @@ export const onDeleteAvailabilityRule = async (domainId: string, weekday: number
 }
 
 export const onSetAvailabilityException = async (domainId: string, date: string, closed: boolean): Promise<ActionResult> => {
-  await requireDomainAccess(domainId)
+  await requireDomainAccess(domainId, 'OWNER')
   try {
     const d = new Date(date)
     const existing = await client.availabilityException.findFirst({ where: { domainId, date: d } })
@@ -506,7 +506,31 @@ export const onGetLeads = async (
         consentAt: true,
         createdAt: true,
         questions: { orderBy: { createdAt: 'asc' } },
-        chatRooms: { select: { id: true, status: true, createdAt: true } },
+        chatRooms: {
+          select: {
+            id: true,
+            status: true,
+            createdAt: true,
+            flowCompletedAt: true,
+            project: { select: { id: true, name: true } },
+            qualification: { select: { status: true } },
+            lead: {
+              select: {
+                id: true,
+                status: true,
+                assignedToUserId: true,
+                assignedTo: { select: { id: true, fullname: true } },
+                followUps: {
+                  where: { status: 'PENDING' },
+                  orderBy: { dueAt: 'asc' },
+                  take: 1,
+                  select: { id: true, title: true, dueAt: true },
+                },
+              },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: parsedLimit + 1,
@@ -630,13 +654,14 @@ export const onUpsertFlowStep = async (
           options: parsed.options,
           required: parsed.required,
           mapsTo: parsed.mapsTo,
+          qualificationField: parsed.qualificationField,
           isActive: parsed.isActive,
         },
       })
       return { ok: true, data: { step: updated } }
     } else {
       const step = await client.flowStep.create({
-        data: { domainId, position: parsed.position, key: parsed.key, type: parsed.type, prompt: parsed.prompt, options: parsed.options, required: parsed.required, mapsTo: parsed.mapsTo, isActive: parsed.isActive },
+        data: { domainId, position: parsed.position, key: parsed.key, type: parsed.type, prompt: parsed.prompt, options: parsed.options, required: parsed.required, mapsTo: parsed.mapsTo, qualificationField: parsed.qualificationField, isActive: parsed.isActive },
       })
       return { ok: true, data: { step } }
     }

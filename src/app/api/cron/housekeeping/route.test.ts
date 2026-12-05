@@ -5,6 +5,10 @@ vi.mock('@/lib/prisma', () => ({
   client: {
     booking: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
     chatRoom: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    leadFollowUp: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
   },
 }))
 vi.mock('@/lib/mail', () => ({ sendMail: vi.fn() }))

@@ -19,10 +19,14 @@ vi.mock('@/lib/widget-auth', () => ({
 }))
 vi.mock('@/lib/mail', () => ({ sendMail: vi.fn() }))
 vi.mock('@/lib/ics', () => ({ generateICS: vi.fn(() => '') }))
-vi.mock('@/lib/slots', () => ({ validateBookingSlot: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/lib/slots', () => ({
+  createBookingAtomic: vi.fn(),
+  isBookingConflictError: vi.fn(() => false),
+}))
 
 import { POST } from './route'
 import { rateLimit } from '@/lib/rate-limit'
+import { createBookingAtomic, isBookingConflictError } from '@/lib/slots'
 
 describe('booking rate limiting', () => {
   beforeEach(() => {
@@ -63,5 +67,18 @@ describe('booking rate limiting', () => {
     const res = await POST(makeReq())
     expect(res.status).toBe(429)
     expect(client.booking.create).not.toHaveBeenCalled()
+  })
+
+  it('maps exclusion-constraint races to 409 SLOT_UNAVAILABLE', async () => {
+    vi.mocked(createBookingAtomic).mockRejectedValue(new Error('exclusion constraint'))
+    vi.mocked(isBookingConflictError).mockReturnValue(true)
+
+    const res = await POST(makeReq())
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({
+      ok: false,
+      error: 'SLOT_UNAVAILABLE',
+    })
   })
 })

@@ -3,8 +3,9 @@ import { handle, HttpError } from '@/lib/http'
 import { client } from '@/lib/prisma'
 import { sendMail } from '@/lib/mail'
 import { getEnv } from '@/env'
+import { processFollowUpReminders } from '@/server/leads'
 
-export const POST = handle(async (req: Request) => {
+async function runHousekeeping(req: Request) {
   const auth = req.headers.get('authorization') || ''
   const secret = getEnv().CRON_SECRET
   if (!secret) throw new HttpError(500, 'CRON_NOT_CONFIGURED')
@@ -13,6 +14,15 @@ export const POST = handle(async (req: Request) => {
 
   const now = new Date()
   const results: string[] = []
+
+  // ---- Follow-up reminders ----
+  // Atomic claim + one reminder per pending follow-up; see server/leads.ts.
+  const reminders = await processFollowUpReminders({ now })
+  results.push(
+    `followUpReminders:${reminders.sent.length}`,
+    `followUpReminderFailures:${reminders.failed.length}`,
+    `followUpReminderSkipped:${reminders.skipped.length}`
+  )
 
   // ---- Booking reminders ----
   const HOUR_MS = 60 * 60 * 1000
@@ -77,4 +87,8 @@ export const POST = handle(async (req: Request) => {
   results.push(`closedRooms:${closed.count}`)
 
   return NextResponse.json({ ok: true, results }, { headers: { 'Cache-Control': 'no-store' } })
-})
+}
+
+// Vercel Cron issues GET requests; keep POST for manual/automation callers.
+export const POST = handle(runHousekeeping)
+export const GET = handle(runHousekeeping)

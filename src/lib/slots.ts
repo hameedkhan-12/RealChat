@@ -1,12 +1,10 @@
+import type { Prisma } from '@prisma/client'
 import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
 import {
-  getTimezoneOffsetMinutes,
   getLocalDateParts,
   localToUTC,
   addMinutes,
-  formatLocalDate,
-  isSameDay,
   formatLocalTime,
 } from '@/lib/timezone'
 
@@ -222,50 +220,66 @@ export async function checkSlotConflict(
 }
 
 /**
- * Shared availability rule engine. Both availability preview and booking
- * creation must call this to validate a slot. It runs inside a Prisma
- * transaction with SELECT ... FOR UPDATE locking so that concurrent booking
- * requests cannot both succeed.
+ * True when PostgreSQL rejected a write because of the booking exclusion
+ * constraint (SQLSTATE 23P01). Two simultaneous conflicting inserts can also
+ * deadlock inside the GiST exclusion check (40P01); PostgreSQL aborts one
+ * transaction, which is the losing booking request. Prisma surfaces raw
+ * database errors in `meta.database_error`, so match both shapes.
+ */
+export function isBookingConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const e = error as {
+    code?: unknown
+    message?: unknown
+    meta?: Record<string, unknown>
+  }
+  const meta = e.meta ?? {}
+  const code = typeof e.code === 'string' ? e.code : ''
+  const metaCode = typeof meta.code === 'string' ? meta.code : ''
+  if (code === '23P01' || metaCode === '23P01') return true
+  if (code === '40P01' || metaCode === '40P01') return true
+
+  const text = [
+    code,
+    metaCode,
+    typeof meta.database_error === 'string' ? meta.database_error : '',
+    typeof e.message === 'string' ? e.message : '',
+  ].join(' ')
+  return /23P01|40P01|exclusion constraint|deadlock detected|Booking_no_overlapping_confirmed/i.test(
+    text
+  )
+}
+
+/**
+ * Authoritative slot validation. Must run inside the same transaction that
+ * inserts the booking. The PostgreSQL exclusion constraint is still the final
+ * concurrency guarantee; this check provides a fast, friendly rejection for
+ * already-visible conflicts and validates the tenant's schedule.
  *
  * Validates:
- *   - Tenant schedule and working hours (via availability rules)
- *   - Closed dates / holidays (AvailabilityException)
- *   - Existing confirmed bookings (correct interval overlap)
  *   - Duration matches slotMinutes
  *   - Min notice / max days ahead
- *   - Timezone-aware local date iteration
+ *   - Tenant working hours (availability rules, with defaults)
+ *   - Closed dates / holidays (AvailabilityException)
+ *   - Existing confirmed bookings (half-open interval overlap)
  *
  * Throws HttpError on any validation failure.
  */
-export async function validateBookingSlot({
-  domainId,
-  startsAt,
-  endsAt,
-}: {
-  domainId: string
-  startsAt: Date
-  endsAt: Date
-}): Promise<void> {
-  // Fetch domain configuration
-  const domain = await client.domain.findUnique({
-    where: { id: domainId },
-    select: {
-      slotMinutes: true,
-      bufferMinutes: true,
-      minNoticeHours: true,
-      maxDaysAhead: true,
-      timezone: true,
-    },
-  })
-  if (!domain) throw new HttpError(404, 'DOMAIN_NOT_FOUND')
-
-  const {
-    slotMinutes,
-    bufferMinutes,
-    minNoticeHours,
-    maxDaysAhead,
-    timezone,
-  } = domain
+export async function validateBookingSlot(
+  tx: Prisma.TransactionClient,
+  {
+    domainId,
+    startsAt,
+    endsAt,
+    config,
+  }: {
+    domainId: string
+    startsAt: Date
+    endsAt: Date
+    config: BookingSlotConfig
+  }
+): Promise<void> {
+  const { slotMinutes, minNoticeHours, maxDaysAhead, timezone } = config
 
   const now = new Date()
   const minNoticeMs = minNoticeHours * 60 * 60 * 1000
@@ -287,18 +301,147 @@ export async function validateBookingSlot({
     throw new HttpError(400, 'APPOINTMENT_TOO_FAR_AHEAD')
   }
 
-  // Atomic check + lock: lock any conflicting CONFIRMED bookings so concurrent
-  // requests cannot both pass the overlap check.
-  await client.$transaction(async (tx) => {
-    const existing = await tx.booking.findFirst({
-      where: {
-        domainId,
-        status: 'CONFIRMED',
-        startsAt: { lt: endsAt },
-        endsAt: { gt: startsAt },
+  // Working hours: the whole slot must fit inside one rule for its local day.
+  const storedRules = await tx.availabilityRule.findMany({
+    where: { domainId },
+    select: { weekday: true, startMinute: true, endMinute: true },
+  })
+  const rules = storedRules.length > 0 ? storedRules : DEFAULT_AVAILABILITY_RULES
+
+  const pad = (n: number) => n.toString().padStart(2, '0')
+  const localStart = getLocalDateParts(timezone, startsAt)
+  const localEnd = getLocalDateParts(timezone, endsAt)
+  const dateStr = `${localStart.year}-${pad(localStart.month + 1)}-${pad(localStart.day)}`
+  const weekday = new Date(
+    Date.UTC(localStart.year, localStart.month, localStart.day)
+  ).getUTCDay()
+  const startMinute = localStart.hour * 60 + localStart.minute
+  const sameLocalDay =
+    localStart.year === localEnd.year &&
+    localStart.month === localEnd.month &&
+    localStart.day === localEnd.day
+  const endMinute = sameLocalDay
+    ? localEnd.hour * 60 + localEnd.minute
+    : localEnd.hour === 0 && localEnd.minute === 0
+      ? 24 * 60
+      : -1
+  const withinWorkingHours =
+    endMinute > startMinute &&
+    rules.some(
+      (rule) =>
+        rule.weekday === weekday &&
+        startMinute >= rule.startMinute &&
+        endMinute <= rule.endMinute
+    )
+  if (!withinWorkingHours) throw new HttpError(409, 'SLOT_UNAVAILABLE')
+
+  // Closed dates / holidays, keyed by calendar date in the tenant timezone.
+  const exceptions = await tx.availabilityException.findMany({
+    where: { domainId },
+    select: { date: true, closed: true },
+  })
+  const closedDates = new Set<string>()
+  for (const exception of exceptions) {
+    if (!exception.closed) continue
+    const d = exception.date
+    closedDates.add(
+      `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
+    )
+  }
+  if (closedDates.has(dateStr)) throw new HttpError(409, 'SLOT_UNAVAILABLE')
+
+  // Fast path: reject an overlap already visible in this transaction. The
+  // exclusion constraint catches the race between two concurrent requests.
+  const existing = await tx.booking.findFirst({
+    where: {
+      domainId,
+      status: 'CONFIRMED',
+      startsAt: { lt: endsAt },
+      endsAt: { gt: startsAt },
+    },
+    select: { id: true },
+  })
+  if (existing) throw new HttpError(409, 'SLOT_UNAVAILABLE')
+}
+
+/**
+ * Create a confirmed booking atomically.
+ *
+ * The domain config read, schedule validation, conflict check, customer
+ * upsert, booking insert and conversation touch all happen in one transaction.
+ * PostgreSQL's exclusion constraint is the final authority for concurrent
+ * overlapping requests, so a failure rolls the whole transaction back.
+ */
+export async function createBookingAtomic(input: {
+  domainId: string
+  chatRoomId: string
+  startsAt: Date
+  email: string
+  name: string
+  phone?: string | null
+  visitorTimezone?: string | null
+  manageTokenHash: string
+}) {
+  return client.$transaction(async (tx) => {
+    const domainConfig = await tx.domain.findUnique({
+      where: { id: input.domainId },
+      select: {
+        slotMinutes: true,
+        bufferMinutes: true,
+        minNoticeHours: true,
+        maxDaysAhead: true,
+        timezone: true,
+        notificationEmails: true,
+        name: true,
       },
     })
-    if (existing) throw new HttpError(409, 'SLOT_UNAVAILABLE')
+    if (!domainConfig) throw new HttpError(404, 'DOMAIN_NOT_FOUND')
+
+    const endsAt = new Date(
+      input.startsAt.getTime() + domainConfig.slotMinutes * 60 * 1000
+    )
+
+    await validateBookingSlot(tx, {
+      domainId: input.domainId,
+      startsAt: input.startsAt,
+      endsAt,
+      config: domainConfig,
+    })
+
+    let customer = await tx.customer.findFirst({
+      where: { domainId: input.domainId, email: input.email },
+    })
+    if (!customer) {
+      customer = await tx.customer.create({
+        data: {
+          domainId: input.domainId,
+          email: input.email,
+          name: input.name,
+        },
+      })
+    }
+
+    const booking = await tx.booking.create({
+      data: {
+        domainId: input.domainId,
+        customerId: customer.id,
+        email: input.email,
+        name: input.name,
+        phone: input.phone ?? null,
+        visitorTimezone: input.visitorTimezone ?? null,
+        startsAt: input.startsAt,
+        endsAt,
+        status: 'CONFIRMED',
+        manageTokenHash: input.manageTokenHash,
+      },
+    })
+
+    await tx.chatRoom.update({
+      where: { id: input.chatRoomId },
+      data: { lastActivityAt: new Date() },
+    })
+
+    return { booking, customer, domainConfig, endsAt }
   })
 }
 

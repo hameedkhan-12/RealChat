@@ -3,6 +3,7 @@
 import { client } from '@/lib/prisma'
 import { requireDomainAccess } from '@/lib/auth'
 import { action } from '@/lib/action'
+import { HttpError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import { z } from 'zod'
 
@@ -33,8 +34,21 @@ const KnowledgeItemInput = z.object({
   title: z.string().trim().min(1).max(200),
   content: z.string().trim().min(1).max(10000),
   category: z.string().trim().max(100).optional().nullable(),
+  // NULL = general company knowledge. A project id approves the item for that
+  // project only; it must belong to the same domain.
+  projectId: z.string().uuid().optional().nullable(),
   isActive: z.boolean().default(true),
 })
+
+async function assertProjectInDomain(domainId: string, projectId?: string | null) {
+  if (!projectId) return null
+  const project = await client.realEstateProject.findFirst({
+    where: { id: projectId, domainId },
+    select: { id: true },
+  })
+  if (!project) throw new HttpError(403, 'PROJECT_NOT_FOUND')
+  return project.id
+}
 
 export const onGetKnowledgeItems = async (domainId: string): Promise<ActionResult> => {
   console.log('onGetKnowledgeItems called with domainId:', domainId)
@@ -43,7 +57,17 @@ export const onGetKnowledgeItems = async (domainId: string): Promise<ActionResul
     const items = await client.knowledgeItem.findMany({
       where: { domainId },
       orderBy: { updatedAt: 'desc' },
-      select: { id: true, title: true, content: true, category: true, isActive: true, createdAt: true, updatedAt: true },
+      select: {
+        id: true,
+        title: true,
+        content: true,
+        category: true,
+        projectId: true,
+        project: { select: { id: true, name: true } },
+        isActive: true,
+        createdAt: true,
+        updatedAt: true,
+      },
     })
     console.log('knowledge items found:', items.length)
     return { items }
@@ -53,22 +77,42 @@ export const onGetKnowledgeItems = async (domainId: string): Promise<ActionResul
 export const onUpsertKnowledgeItem = async (
   domainId: string,
   itemId: string | null,
-  input: { title: string; content: string; category?: string | null; isActive: boolean }
+  input: {
+    title: string
+    content: string
+    category?: string | null
+    projectId?: string | null
+    isActive: boolean
+  }
 ): Promise<ActionResult> => {
   return action(async () => {
     await requireDomainAccess(domainId, 'OWNER')
     const parsed = KnowledgeItemInput.parse(input)
+    const projectId = await assertProjectInDomain(domainId, parsed.projectId)
     if (itemId) {
       const existing = await client.knowledgeItem.findFirst({ where: { id: itemId, domainId } })
-      if (!existing) return { ok: false, error: 'FORBIDDEN', status: 403 }
+      if (!existing) throw new HttpError(403, 'FORBIDDEN')
       const item = await client.knowledgeItem.update({
         where: { id: itemId },
-        data: { title: parsed.title, content: parsed.content, category: parsed.category ?? null, isActive: parsed.isActive },
+        data: {
+          title: parsed.title,
+          content: parsed.content,
+          category: parsed.category ?? null,
+          projectId,
+          isActive: parsed.isActive,
+        },
       })
       return { ok: true, data: { item } }
     } else {
       const item = await client.knowledgeItem.create({
-        data: { domainId, title: parsed.title, content: parsed.content, category: parsed.category ?? null, isActive: parsed.isActive },
+        data: {
+          domainId,
+          title: parsed.title,
+          content: parsed.content,
+          category: parsed.category ?? null,
+          projectId,
+          isActive: parsed.isActive,
+        },
       })
       return { ok: true, data: { item } }
     }

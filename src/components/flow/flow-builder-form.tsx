@@ -1,12 +1,27 @@
 'use client'
 
 import { onGetFlowSteps, onUpsertFlowStep, onDeleteFlowStep } from '@/actions/settings'
-import { FlowStepTypeSchema, FlowStepMapsToSchema } from '@/lib/validation'
+import {
+  FlowStepTypeSchema,
+  FlowStepMapsToSchema,
+  FlowStepQualificationFieldSchema,
+} from '@/lib/validation'
 import React, { useEffect, useState } from 'react'
 import { z } from 'zod'
 
 type FlowStepType = z.infer<typeof FlowStepTypeSchema>
 type FlowStepMapsTo = z.infer<typeof FlowStepMapsToSchema>
+type FlowStepQualificationField = z.infer<typeof FlowStepQualificationFieldSchema>
+
+const QUALIFICATION_LABELS: Record<string, string> = {
+  NONE: 'None',
+  PROJECT: 'Interested project',
+  PROPERTY_TYPE: 'Property / unit type',
+  BUDGET: 'Budget',
+  PURPOSE: 'Purpose (buy/rent/invest)',
+  TIMELINE: 'Timeline',
+  CONTACT_PREFERENCE: 'Contact preference',
+}
 
 const TYPE_LABELS: Record<string, string> = {
   CHOICE: 'Choice',
@@ -41,6 +56,7 @@ export function FlowBuilderForm({ domainId }: Props) {
     position: number
     required: boolean
     mapsTo: FlowStepMapsTo
+    qualificationField: FlowStepQualificationField
     isActive: boolean
   }>({
     key: '',
@@ -50,6 +66,7 @@ export function FlowBuilderForm({ domainId }: Props) {
     position: 1,
     required: true,
     mapsTo: 'NONE',
+    qualificationField: 'NONE',
     isActive: true,
   })
 
@@ -74,6 +91,7 @@ export function FlowBuilderForm({ domainId }: Props) {
       position: 1,
       required: true,
       mapsTo: 'NONE',
+      qualificationField: 'NONE',
       isActive: true,
     })
 
@@ -89,6 +107,7 @@ export function FlowBuilderForm({ domainId }: Props) {
       position: step.position,
       required: step.required,
       mapsTo: step.mapsTo,
+      qualificationField: step.qualificationField ?? 'NONE',
       isActive: step.isActive,
     })
     setEditing(step)
@@ -124,6 +143,7 @@ export function FlowBuilderForm({ domainId }: Props) {
       options,
       required: form.required,
       mapsTo: form.mapsTo,
+      qualificationField: form.qualificationField,
       isActive: form.isActive,
     })
     if (res?.ok) {
@@ -136,6 +156,7 @@ export function FlowBuilderForm({ domainId }: Props) {
         position: 1,
         required: true,
         mapsTo: 'NONE',
+        qualificationField: 'NONE',
         isActive: true,
       })
       onGetFlowSteps(domainId).then((r) => {
@@ -189,6 +210,11 @@ export function FlowBuilderForm({ domainId }: Props) {
                         {s.mapsTo !== 'NONE' && (
                           <span className="text-[10px] text-blue-600 bg-blue-50/50 px-2 py-0.5 rounded">
                             maps to {s.mapsTo}
+                          </span>
+                        )}
+                        {s.qualificationField && s.qualificationField !== 'NONE' && (
+                          <span className="text-[10px] text-emerald-600 bg-emerald-50/50 px-2 py-0.5 rounded">
+                            {QUALIFICATION_LABELS[s.qualificationField] || s.qualificationField}
                           </span>
                         )}
                       </div>
@@ -300,6 +326,29 @@ export function FlowBuilderForm({ domainId }: Props) {
                     <option key={m} value={m}>{MAPS_TO_LABELS[m]}</option>
                   ))}
                 </select>
+              </div>
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-bold text-muted-foreground">Qualification Field</label>
+                <select
+                  value={form.qualificationField}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      qualificationField: e.target.value as FlowStepQualificationField,
+                    })
+                  }
+                  className="w-full dark:bg-black dark:text-white px-2 py-1 rounded border text-sm"
+                >
+                  {Object.entries(QUALIFICATION_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                {form.qualificationField === 'PROJECT' && (
+                  <p className="text-[10px] text-muted-foreground">
+                    Options come from active, public projects in this domain. Archived and
+                    draft projects are never shown.
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <label className="text-xs font-bold text-muted-foreground">Required</label>

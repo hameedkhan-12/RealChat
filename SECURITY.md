@@ -19,7 +19,7 @@ Please report security vulnerabilities to security@yourdomain.com.
 - **Bot Protection**: Cloudflare Turnstile on session creation
 - **Secure Embedding**: Origin validation for widget embedding
 - **Content Security Policy**: Strict CSP headers
-- **Session Tokens**: SHA-256 hashed session tokens with expiry
+- **Session Tokens**: SHA-256 hashed for lookup with expiry; idempotent-retry recovery uses an AES-256-GCM encrypted copy (never plaintext)
 - **PII Handling**: All personal data redacted in logs
 
 ## Environment Variables
@@ -32,6 +32,7 @@ Never commit `.env` files. Required production secrets:
 - `UPSTASH_REDIS_REST_TOKEN`
 - `TURNSTILE_SECRET_KEY`
 - `SMTP_PASS`
+- `WIDGET_SESSION_TOKEN_KEY` (32-byte AES-256-GCM key for retry recovery)
 
 ## Local Development
 

@@ -28,8 +28,36 @@ Never commit `.env` files. Required production variables (see `.env.example` for
 - `CRON_SECRET` — Cron endpoint protection
 - `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` — LLM provider
 - `NEXT_PUBLIC_APP_URL` — Application base URL
+- `WIDGET_SESSION_TOKEN_KEY` — 32-byte AES-256-GCM key (base64 or 64-char hex) for encrypted session-token recovery. **Required in production.**
 
 Server-only secrets must never be exposed through `NEXT_PUBLIC_` variables.
+
+### Widget session token key
+
+`WIDGET_SESSION_TOKEN_KEY` encrypts the recoverable copy of each widget session
+token used to answer idempotent retries. Authentication still uses only the
+SHA-256 `sessionTokenHash`; plaintext tokens are never persisted.
+
+Generate a key once per environment and store it as a secret:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Server startup (`src/instrumentation.ts`) calls the validated environment
+loader, so a production deployment rejects a missing or malformed key before
+serving traffic. `GET /api/health` also exercises the same validation.
+
+**Rotation:** replace the key on every instance at the same time; there is no
+dual-key mode. Existing sessions remain valid because authentication uses the
+stored hash. A retry that needs the encrypted copy after rotation cannot decrypt
+it and rotates that one room to a new token under a row lock; the client
+receiving that response gets a valid token, while the previous token for that
+room is invalidated. Clients that merely restore via
+`GET /api/widget/messages` are unaffected. Retries are scoped to a single
+`(domainId, idempotencyKey)`, so rotation does not invalidate unrelated
+conversations. Plan the cutover for low traffic, or accept a one-time token
+re-issue for any client retrying a lost session-creation response across it.
 
 ## Deployment Procedure
 

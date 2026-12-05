@@ -82,6 +82,15 @@ describe('advanceFlow', () => {
     const result = await advanceFlow(client,'d1', null)
     expect(result.kind).toBe('complete')
   })
+
+  it('reports config-changed instead of restarting when the current step is gone', async () => {
+    vi.mocked(client.flowStep.findMany).mockResolvedValue(baseSteps as any)
+    const result = await advanceFlow(client, 'd1', 'deleted-step', 'answer')
+    expect(result.kind).toBe('config-changed')
+    expect(result.answeredStep).toBeNull()
+    expect(result.nextStep).toBeNull()
+    expect(result.completed).toBe(false)
+  })
 })
 
 describe('getFlowSteps', () => {

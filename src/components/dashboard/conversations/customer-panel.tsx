@@ -1,3 +1,5 @@
+import { LeadQualification, type QualificationView } from './lead-qualification'
+
 type Question = {
   id: string
   question: string
@@ -17,9 +19,21 @@ type Props = {
   }
   questions: Question[]
   flowCompletedAt: Date | null
+  roomId?: string
+  project?: { id: string; name: string; type: string; status: string } | null
+  qualification?: QualificationView
+  canEditQualification?: boolean
 }
 
-export function CustomerPanel({ customer, questions, flowCompletedAt }: Props) {
+export function CustomerPanel({
+  customer,
+  questions,
+  flowCompletedAt,
+  roomId,
+  project,
+  qualification,
+  canEditQualification,
+}: Props) {
   return (
     <div className="border-l border-border bg-muted/50 flex flex-col overflow-hidden">
       <div className="px-4 py-3 border-b"><h2 className="text-sm font-bold">Lead Details</h2></div>
@@ -34,8 +48,19 @@ export function CustomerPanel({ customer, questions, flowCompletedAt }: Props) {
           </p>
         </div>
 
+        {roomId && (
+          <LeadQualification
+            roomId={roomId}
+            project={project ?? null}
+            qualification={qualification ?? null}
+            canEdit={Boolean(canEditQualification)}
+          />
+        )}
+
         <div>
-          <h3 className="text-xs font-bold text-muted-foreground uppercase mb-2">Questionnaire</h3>
+          <h3 className="text-xs font-bold text-muted-foreground uppercase mb-2">
+            Questionnaire (original answers)
+          </h3>
           <p className="text-sm text-muted-foreground">
             {flowCompletedAt ? 'Completed' : 'Incomplete'}
           </p>

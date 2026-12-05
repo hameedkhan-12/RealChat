@@ -1,5 +1,6 @@
 import 'server-only'
 import { z } from 'zod'
+import { parseSessionTokenKey } from '@/lib/session'
 
 const optional = z.string().optional()
 
@@ -20,6 +21,9 @@ const schema = z.object({
   CRON_SECRET: optional,
   AI_API_KEY: optional, AI_BASE_URL: optional, AI_MODEL: optional,
   WIDGET_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+  // 32-byte key (base64/base64url or hex) used to encrypt the recoverable copy
+  // of widget session tokens. Required in production.
+  WIDGET_SESSION_TOKEN_KEY: optional,
   TRUSTED_PROXY_COUNT: z.coerce.number().int().min(0).max(5).default(1),
   RETENTION_DAYS: z.coerce.number().int().min(30).max(3650).default(365),
   SENTRY_DSN: optional,
@@ -31,6 +35,7 @@ const PROD_REQUIRED = [
   'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN',
   'TURNSTILE_SECRET_KEY', 'NEXT_PUBLIC_TURNSTILE_SITE_KEY',
   'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'CRON_SECRET',
+  'WIDGET_SESSION_TOKEN_KEY',
 ] as const
 
 export type Env = z.infer<typeof schema>
@@ -46,6 +51,18 @@ export function getEnv(): Env {
   if (env.NODE_ENV === 'production' && !isBuild) {
     const missing = PROD_REQUIRED.filter((k) => !(env as Record<string, unknown>)[k])
     if (missing.length) throw new Error('Missing required production env vars: ' + missing.join(', '))
+  }
+  // Validate the encryption key shape as soon as the environment is loaded, so
+  // production fails at startup/readiness instead of on the first session (and
+  // never falls back to a development key in production).
+  if (env.WIDGET_SESSION_TOKEN_KEY) {
+    try {
+      parseSessionTokenKey(env.WIDGET_SESSION_TOKEN_KEY)
+    } catch (e) {
+      throw new Error(
+        'Invalid WIDGET_SESSION_TOKEN_KEY: ' + (e instanceof Error ? e.message : String(e)),
+      )
+    }
   }
   // AI provider credentials must be provided as a complete set.
   const aiVars = [env.AI_API_KEY, env.AI_BASE_URL, env.AI_MODEL]

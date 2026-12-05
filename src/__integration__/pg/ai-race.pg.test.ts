@@ -79,7 +79,7 @@ describe('AI ownership race (real PostgreSQL)', () => {
     expect(fresh?.status).toBe('BOT')
   })
 
-  it('AI cannot persist after the conversation is taken over (LIVE)', async () => {
+  it('after takeover, visitor messages reach the human and no AI message persists', async () => {
     const domain = await seedDomain()
     const customer = await seedCustomer({ domainId: domain.id })
     const { user: agent } = await seedAgent(domain.id)
@@ -95,7 +95,12 @@ describe('AI ownership race (real PostgreSQL)', () => {
     })
 
     const res = await message(makeReq('tok-ai', { kind: 'QUESTION', content: 'anything' }))
-    expect(res.status).toBe(403)
+    // A LIVE conversation still accepts visitor messages for the human agent;
+    // what must never happen is an AI-authored reply being persisted.
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.messages).toHaveLength(1)
+    expect(json.messages[0].senderType).toBe('VISITOR')
     expect(await countAiMessages(roomId)).toBe(0)
     const fresh = await getRoom(roomId)
     expect(fresh?.status).toBe('LIVE')

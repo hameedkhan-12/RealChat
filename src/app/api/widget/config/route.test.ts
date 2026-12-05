@@ -16,6 +16,7 @@ describe('GET /api/widget/config', () => {
   beforeEach(() => {
     vi.mocked(client.domain.findUnique).mockReset()
     vi.mocked(client.flowStep.findMany).mockReset()
+    vi.mocked(client.realEstateProject.findMany).mockResolvedValue([] as any)
     vi.stubEnv('TURNSTILE_SECRET_KEY', '')
     vi.stubEnv('NEXT_PUBLIC_TURNSTILE_SITE_KEY', '')
   })
@@ -122,6 +123,56 @@ describe('GET /api/widget/config', () => {
       launcherLabel: null,
     })
     expect(json.flow.steps).toEqual([])
+  })
+
+  it('injects only active public projects into a project-mapped step', async () => {
+    vi.mocked(client.domain.findUnique).mockResolvedValue({
+      id: 'domain-1',
+      name: 'Acme',
+      timezone: 'UTC',
+      defaultLocale: 'en',
+      chatBot: null,
+    } as any)
+    vi.mocked(client.flowStep.findMany).mockResolvedValue([
+      {
+        key: 'project',
+        prompt: 'Which project?',
+        type: 'TEXT',
+        options: null,
+        required: true,
+        qualificationField: 'PROJECT',
+      },
+      {
+        key: 'budget',
+        prompt: 'Budget?',
+        type: 'TEXT',
+        options: null,
+        required: false,
+        qualificationField: 'BUDGET',
+      },
+    ] as any)
+    vi.mocked(client.realEstateProject.findMany).mockResolvedValue([
+      { name: 'Al Sana Heights' },
+      { name: 'Gulberg Villas' },
+    ] as any)
+
+    const res = await GET(request())
+    const json = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(json.flow.steps[0]).toMatchObject({
+      key: 'project',
+      type: 'CHOICE',
+      options: ['Al Sana Heights', 'Gulberg Villas'],
+    })
+    // Non-project steps keep their configured options/type.
+    expect(json.flow.steps[1]).toMatchObject({ key: 'budget', type: 'TEXT', options: [] })
+    // Only active + public projects are queried.
+    expect(client.realEstateProject.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { domainId: 'domain-1', status: 'ACTIVE', isPublic: true },
+      })
+    )
   })
 
   it('reports a configuration error when only the site key is configured', async () => {

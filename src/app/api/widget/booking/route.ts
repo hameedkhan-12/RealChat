@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server'
-import { client } from '@/lib/prisma'
 import { handle, readJson, assertSameOrigin, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireWidgetSession } from '@/lib/widget-auth'
@@ -7,7 +6,7 @@ import { sendMail } from '@/lib/mail'
 import { generateICS } from '@/lib/ics'
 import { BookingBody } from '@/lib/validation'
 import { createSessionToken, hashToken } from '@/lib/session'
-import { validateBookingSlot } from '@/lib/slots'
+import { createBookingAtomic, isBookingConflictError } from '@/lib/slots'
 
 export const POST = handle(async (req: Request): Promise<NextResponse> => {
   assertSameOrigin(req)
@@ -21,49 +20,36 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
 
   const input = await readJson(req, BookingBody, 4096)
 
-  const domainConfig = await client.domain.findUnique({
-    where: { id: room.domainId },
-    select: { slotMinutes: true, notificationEmails: true, name: true },
-  })
-  if (!domainConfig) throw new HttpError(404, 'DOMAIN_NOT_FOUND')
-
   const s = new Date(input.startsAt)
-  const e = new Date(s.getTime() + domainConfig.slotMinutes * 60 * 1000)
-  if (isNaN(s.getTime()) || e <= s) throw new HttpError(400, 'INVALID_TIMES')
-
-  // Atomic: validate slot constraints and check for conflicts within one
-  // transaction with row-level locking so concurrent bookings cannot both pass.
-  await validateBookingSlot({ domainId: room.domainId, startsAt: s, endsAt: e })
-
-  let customer = await client.customer.findFirst({
-    where: { domainId: room.domainId, email: input.email },
-  })
-  if (!customer) {
-    customer = await client.customer.create({
-      data: { domainId: room.domainId, email: input.email, name: input.name },
-    })
-  }
+  if (isNaN(s.getTime())) throw new HttpError(400, 'INVALID_TIMES')
 
   const manageToken = createSessionToken().token
 
-  const booking = await client.booking.create({
-    data: {
+  // Validation, customer/booking writes and the room touch are one atomic
+  // transaction. The exclusion constraint rejects the loser of a race.
+  let created
+  try {
+    created = await createBookingAtomic({
       domainId: room.domainId,
-      customerId: customer.id,
+      chatRoomId: room.id,
+      startsAt: s,
       email: input.email,
       name: input.name,
       phone: input.phone ?? null,
       visitorTimezone: input.visitorTimezone ?? null,
-      startsAt: s,
-      endsAt: e,
-      status: 'CONFIRMED',
       manageTokenHash: hashToken(manageToken),
-    },
-  })
+    })
+  } catch (error) {
+    if (isBookingConflictError(error)) {
+      throw new HttpError(409, 'SLOT_UNAVAILABLE')
+    }
+    throw error
+  }
 
-  await client.chatRoom.update({ where: { id: room.id }, data: { lastActivityAt: new Date() } })
+  const { booking, customer, domainConfig, endsAt: e } = created
 
-  // Send confirmation email (visitor + tenant)
+  // Send confirmation email (visitor + tenant). Email runs after the booking
+  // transaction commits, so a mail failure cannot roll the booking back.
   const emails = domainConfig.notificationEmails
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'

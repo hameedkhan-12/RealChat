@@ -33,19 +33,37 @@ export const GET = handle(async (req: Request) => {
   if (!d) throw new HttpError(404, 'UNKNOWN_KEY')
   const b = d.chatBot
 
-  const flowSteps = await client.flowStep.findMany({
-    where: { domainId: d.id, isActive: true },
-    orderBy: { position: 'asc' },
-    select: { key: true, prompt: true, type: true, options: true, required: true },
-  })
+  const [flowSteps, publicProjects] = await Promise.all([
+    client.flowStep.findMany({
+      where: { domainId: d.id, isActive: true },
+      orderBy: { position: 'asc' },
+      select: { key: true, prompt: true, type: true, options: true, required: true, qualificationField: true },
+    }),
+    // Only active + public projects may be offered as active options. Archived
+    // and draft projects are excluded server-side, not merely hidden in the UI.
+    client.realEstateProject.findMany({
+      where: { domainId: d.id, status: 'ACTIVE', isPublic: true },
+      orderBy: { name: 'asc' },
+      select: { name: true },
+    }),
+  ])
 
-  const steps = flowSteps.map((s) => ({
-    key: s.key,
-    question: s.prompt,
-    type: s.type,
-    required: s.required,
-    options: optionValues(s.options),
-  }))
+  const projectOptionNames = publicProjects.map((p) => p.name)
+
+  const steps = flowSteps.map((s) => {
+    const isProjectStep = s.qualificationField === 'PROJECT'
+    return {
+      key: s.key,
+      question: s.prompt,
+      // A project step is always a single choice from live project names, even
+      // if the owner did not change the step type in the flow builder.
+      type: isProjectStep ? 'CHOICE' : s.type,
+      required: s.required,
+      // Project choices are generated live so a newly archived project cannot
+      // be selected from a stale configuration.
+      options: isProjectStep ? projectOptionNames : optionValues(s.options),
+    }
+  })
 
   // Normalise tenant-controlled values so the shared client schema can never
   // fail on a legacy row. Never expose internal identifiers or secrets here.

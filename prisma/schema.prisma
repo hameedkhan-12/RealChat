@@ -61,10 +61,77 @@ enum BookingStatus {
   NO_SHOW
 }
 
+enum RealEstateProjectType {
+  RESIDENTIAL
+  COMMERCIAL
+  MIXED_USE
+  LAND
+}
+
+enum RealEstateProjectStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+/**
+ * Configurable real-estate qualification mapping for an existing FlowStep.
+ * Kept separate from FlowStepMapsTo (which maps contact identity fields) so a
+ * step can continue to fill Customer.name/email/phone while also qualifying
+ * the lead, and so the enum can grow without altering contact mapping.
+ */
+enum FlowStepQualificationField {
+  NONE
+  PROJECT
+  PROPERTY_TYPE
+  BUDGET
+  PURPOSE
+  TIMELINE
+  CONTACT_PREFERENCE
+}
+
+enum LeadQualificationStatus {
+  NEW
+  IN_PROGRESS
+  QUALIFIED
+  CONTACTED
+  CLOSED
+}
+
+/** Sales pipeline stage. Qualification status is intentionally separate. */
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  SITE_VISIT_SCHEDULED
+  SITE_VISIT_COMPLETED
+  NEGOTIATION
+  CONVERTED
+  LOST
+}
+
+enum FollowUpStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+}
+
+enum LeadActivityType {
+  LEAD_CREATED
+  STATUS_CHANGED
+  ASSIGNED
+  NOTE_ADDED
+  FOLLOW_UP_CREATED
+  FOLLOW_UP_COMPLETED
+  FOLLOW_UP_CANCELLED
+}
+
 model User {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   fullname  String
   clerkId   String   @unique
+  // Used for follow-up reminder emails. Populated from Clerk on sign-in.
+  email     String?
   type      String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -73,6 +140,11 @@ model User {
   assignedRooms    ChatRoom[]     @relation("AssignedAgent")
   assignedBookings Booking[]      @relation("AssignedBookingAgent")
   sentMessages     ChatMessage[]  @relation("AgentMessages")
+  updatedLeadQualifications LeadQualification[]
+  assignedLeads    Lead[]         @relation("AssignedLeads")
+  assignedFollowUps LeadFollowUp[] @relation("AssignedFollowUps")
+  leadStageChanges LeadStageHistory[] @relation("LeadStageChanges")
+  leadActivities   LeadActivity[] @relation("LeadActivities")
 }
 
 model Domain {
@@ -103,6 +175,12 @@ model Domain {
   helpdesk           HelpDesk[]
   filterQuestions    FilterQuestions[]
   knowledgeItems     KnowledgeItem[]
+  realEstateProjects RealEstateProject[]
+  leadQualifications LeadQualification[]
+  leads              Lead[]
+  leadStageHistory   LeadStageHistory[]
+  leadFollowUps      LeadFollowUp[]
+  leadActivities     LeadActivity[]
 
   @@index([publicKey])
 }
@@ -155,6 +233,7 @@ model FlowStep {
   options   Json?
   required  Boolean         @default(true)
   mapsTo    FlowStepMapsTo  @default(NONE)
+  qualificationField FlowStepQualificationField @default(NONE)
   isActive  Boolean         @default(true)
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
@@ -179,6 +258,7 @@ model Customer {
   chatRooms ChatRoom[]
   questions CustomerResponses[]
   bookings  Booking[]
+  leads     Lead[]
 
   @@index([domainId])
   @@index([domainId, email])
@@ -206,9 +286,15 @@ model ChatRoom {
   id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   domainId         String         @db.Uuid
   customerId         String         @db.Uuid                       // now REQUIRED
+  // Optional project this conversation is qualified against. Set only from a
+  // validated, active project in the same domain.
+  projectId          String?        @db.Uuid
   status             ChatRoomStatus @default(BOT)
   currentStepKey     String?
   sessionTokenHash   String?        @unique                        // now UNIQUE
+  // AES-256-GCM encrypted copy of the token, used only to return the exact
+  // same token on idempotent retries. The hash above remains the lookup key.
+  sessionTokenCiphertext String?
   idempotencyKey     String?
   assignedToUserId   String?        @db.Uuid
   consentAt          DateTime?
@@ -225,12 +311,16 @@ model ChatRoom {
 
   domain     Domain        @relation(fields: [domainId], references: [id], onDelete: Cascade)
   customer   Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)  // Cascade now
+  project    RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
   assignedTo User?         @relation("AssignedAgent", fields: [assignedToUserId], references: [id], onDelete: SetNull)
   messages   ChatMessage[]
   responses  CustomerResponses[]
+  qualification LeadQualification?
+  lead       Lead?
 
   @@index([domainId])
   @@index([customerId])
+  @@index([domainId, projectId])
   @@index([domainId, status])
   @@index([status, lastActivityAt])
   @@index([domainId, status, lastActivityAt])
@@ -337,6 +427,9 @@ model FilterQuestions {
 model KnowledgeItem {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   domainId  String   @db.Uuid
+  // NULL means general company knowledge that may be used for every project.
+  // A non-null value approves the item for that project only.
+  projectId String?  @db.Uuid
   title     String
   content   String
   category  String?
@@ -344,10 +437,187 @@ model KnowledgeItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  domain  Domain             @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  // Cascade (not SetNull): hard-deleting a project must never silently turn its
+  // approved knowledge into general company knowledge. Projects are archived in
+  // normal operation, not deleted.
+  project RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([domainId])
   @@index([domainId, isActive])
+  @@index([domainId, projectId, isActive])
+}
+
+/**
+ * Domain-scoped real-estate project. This is an offering/qualification entity,
+ * not an inventory or accounting system: there are deliberately no units,
+ * payment plans, deposits or allocations here.
+ */
+model RealEstateProject {
+  id          String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId    String                 @db.Uuid
+  name        String
+  slug        String
+  type        RealEstateProjectType  @default(RESIDENTIAL)
+  status      RealEstateProjectStatus @default(DRAFT)
+  // Active + public is the only combination exposed to the widget.
+  isPublic    Boolean                @default(true)
+  city        String?
+  location    String?
+  description String?
+  priceFrom   String?
+  currency    String?
+  // Alternate names (including Urdu and Roman Urdu) used only to resolve a
+  // visitor's project selection inside this domain.
+  aliases     String[]               @default([])
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+
+  domain         Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  knowledgeItems KnowledgeItem[]
+  chatRooms      ChatRoom[]
+  leads          Lead[]
+
+  @@unique([domainId, slug])
+  @@index([domainId])
+  @@index([domainId, status])
+  @@index([domainId, name])
+}
+
+/**
+ * Structured lead qualification projected from configurable flow steps and
+ * editable by agents. The original answers stay in CustomerResponses; this
+ * table never stores or overwrites questionnaire history.
+ */
+model LeadQualification {
+  id                String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roomId            String                  @unique @db.Uuid
+  domainId          String                  @db.Uuid
+  propertyType      String?
+  budget            String?
+  purpose           String?
+  timeline          String?
+  contactPreference String?
+  status            LeadQualificationStatus @default(NEW)
+  notes             String?
+  updatedByUserId   String?                 @db.Uuid
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  room      ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  domain    Domain   @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  updatedBy User?    @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([domainId])
+  @@index([domainId, status])
+}
+
+/**
+ * Sales lead for exactly one originating conversation. Customer identity and
+ * conversation history remain in Customer/ChatRoom/CustomerResponses; this
+ * record only carries pipeline state, ownership and links to sales activity.
+ * `LeadQualification` remains the structured qualification projection.
+ */
+model Lead {
+  id               String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId         String     @db.Uuid
+  customerId       String     @db.Uuid
+  roomId           String     @unique @db.Uuid
+  projectId        String?    @db.Uuid
+  status           LeadStatus @default(NEW)
+  // Sales owner. Distinct from ChatRoom.assignedToUserId, which is the live
+  // conversation responder used by the handoff/takeover flow.
+  assignedToUserId String?    @db.Uuid
+  lostReason       String?
+  convertedAt      DateTime?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  domain     Domain             @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  customer   Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  room       ChatRoom           @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  project    RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  assignedTo User?              @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+
+  stageHistory LeadStageHistory[]
+  followUps    LeadFollowUp[]
+  activities   LeadActivity[]
+
+  @@index([domainId, status])
+  @@index([domainId, assignedToUserId])
+  @@index([domainId, projectId])
+  @@index([domainId, createdAt])
+  @@index([customerId])
+}
+
+/** Immutable record of an actual pipeline transition. */
+model LeadStageHistory {
+  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  leadId      String     @db.Uuid
+  domainId    String     @db.Uuid
+  fromStatus  LeadStatus?
+  toStatus    LeadStatus
+  changedById String?    @db.Uuid
+  note        String?
+  createdAt   DateTime   @default(now())
+
+  lead      Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  domain    Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  changedBy User?  @relation("LeadStageChanges", fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([domainId, leadId, createdAt])
+  @@index([domainId, createdAt])
+}
+
+/** A single, non-recurring sales follow-up task. */
+model LeadFollowUp {
+  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId         String         @db.Uuid
+  leadId           String         @db.Uuid
+  assignedToUserId String         @db.Uuid
+  title            String
+  description      String?
+  dueAt            DateTime
+  status           FollowUpStatus @default(PENDING)
+  completedAt      DateTime?
+  // Reminder idempotency: a claim is taken atomically before sending; the final
+  // sent marker is written only after the mail provider accepts the message.
+  reminderSentAt     DateTime?
+  reminderClaimedAt  DateTime?
+  reminderClaimToken String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  domain     Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  lead       Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedTo User   @relation("AssignedFollowUps", fields: [assignedToUserId], references: [id], onDelete: Cascade)
+
+  @@index([domainId, assignedToUserId, status, dueAt])
+  @@index([domainId, leadId])
+  @@index([domainId, status, dueAt])
+  @@index([domainId, status, reminderSentAt, dueAt])
+}
+
+/**
+ * Internal sales activity. Never exposed by widget/AI endpoints; notes are not
+ * chat messages and are not included in retrieval.
+ */
+model LeadActivity {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId    String           @db.Uuid
+  leadId      String           @db.Uuid
+  actorUserId String?          @db.Uuid
+  type        LeadActivityType
+  note        String?
+  metadata    Json?
+  createdAt   DateTime         @default(now())
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  actor  User?  @relation("LeadActivities", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([domainId, leadId, createdAt])
+  @@index([domainId, createdAt])
 }
 
 model DomainInvite {

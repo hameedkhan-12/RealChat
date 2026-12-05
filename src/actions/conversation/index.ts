@@ -5,6 +5,7 @@ import { requireDomainAccess, requireResourceAccess, requireUser } from '@/lib/a
 import { action } from '@/lib/action'
 import { logger } from '@/lib/logger'
 import { HttpError } from '@/lib/errors'
+import { LeadQualificationInputSchema, type LeadQualificationInput } from '@/lib/validation'
 import { z } from 'zod'
 import {
   requestHandoff,
@@ -42,6 +43,8 @@ export type ChatRoomItem = {
   }
   assignedToUserId: string | null
   latestMessage: string | null
+  project: { id: string; name: string } | null
+  qualificationStatus: string | null
 }
 
 export const onRequestHandoff = async (roomId: string): Promise<ActionResult> => {
@@ -246,6 +249,8 @@ export const onGetDomainChatRooms = async (
         flowCompletedAt: true,
         pageUrl: true,
         assignedToUserId: true,
+        project: { select: { id: true, name: true } },
+        qualification: { select: { status: true } },
         customer: {
           select: {
             id: true,
@@ -282,6 +287,8 @@ export const onGetDomainChatRooms = async (
           customer: r.customer,
           assignedToUserId: r.assignedToUserId,
           latestMessage: r.messages[0]?.message || null,
+          project: r.project,
+          qualificationStatus: r.qualification?.status ?? null,
         })),
         nextCursor,
       },
@@ -386,6 +393,111 @@ export const onRealTimeChat = async (
   void chatRoom; void message; void id; void role
 }
 
+export type LeadQualificationView = {
+  id: string
+  propertyType: string | null
+  budget: string | null
+  purpose: string | null
+  timeline: string | null
+  contactPreference: string | null
+  status: string
+  notes: string | null
+  updatedAt: Date
+} | null
+
+/** Authorized structured summary for one conversation. */
+export const onGetLeadQualification = async (
+  roomId: string
+): Promise<ActionResult<{
+  project: { id: string; name: string; type: string; status: string } | null
+  qualification: LeadQualificationView
+}>> => {
+  return action(async () => {
+    const access = await requireResourceAccess('chatRoom', roomId, 'AGENT')
+    const room = await client.chatRoom.findFirst({
+      where: { id: roomId, domainId: access.domainId },
+      select: {
+        project: { select: { id: true, name: true, type: true, status: true } },
+        qualification: {
+          select: {
+            id: true,
+            propertyType: true,
+            budget: true,
+            purpose: true,
+            timeline: true,
+            contactPreference: true,
+            status: true,
+            notes: true,
+            updatedAt: true,
+          },
+        },
+      },
+    })
+    if (!room) throw new HttpError(404, 'ROOM_NOT_FOUND')
+    return { project: room.project, qualification: room.qualification }
+  })
+}
+
+/**
+ * Agent/owner edit of the structured lead projection only. CustomerResponses
+ * (the original questionnaire history) is intentionally never written here.
+ */
+export const onUpdateLeadQualification = async (
+  roomId: string,
+  input: LeadQualificationInput
+): Promise<ActionResult<LeadQualificationView>> => {
+  return action(async () => {
+    const access = await requireResourceAccess('chatRoom', roomId, 'AGENT')
+    const parsed = LeadQualificationInputSchema.parse(input)
+
+    const room = await client.chatRoom.findFirst({
+      where: { id: roomId, domainId: access.domainId },
+      select: { id: true },
+    })
+    if (!room) throw new HttpError(404, 'ROOM_NOT_FOUND')
+
+    const qualification = await client.leadQualification.upsert({
+      where: { roomId },
+      create: {
+        roomId,
+        domainId: access.domainId,
+        propertyType: parsed.propertyType ?? null,
+        budget: parsed.budget ?? null,
+        purpose: parsed.purpose ?? null,
+        timeline: parsed.timeline ?? null,
+        contactPreference: parsed.contactPreference ?? null,
+        status: parsed.status ?? 'NEW',
+        notes: parsed.notes ?? null,
+        updatedByUserId: access.user.id,
+      },
+      update: {
+        ...(parsed.propertyType !== undefined && { propertyType: parsed.propertyType }),
+        ...(parsed.budget !== undefined && { budget: parsed.budget }),
+        ...(parsed.purpose !== undefined && { purpose: parsed.purpose }),
+        ...(parsed.timeline !== undefined && { timeline: parsed.timeline }),
+        ...(parsed.contactPreference !== undefined && {
+          contactPreference: parsed.contactPreference,
+        }),
+        ...(parsed.status !== undefined && { status: parsed.status }),
+        ...(parsed.notes !== undefined && { notes: parsed.notes }),
+        updatedByUserId: access.user.id,
+      },
+      select: {
+        id: true,
+        propertyType: true,
+        budget: true,
+        purpose: true,
+        timeline: true,
+        contactPreference: true,
+        status: true,
+        notes: true,
+        updatedAt: true,
+      },
+    })
+    return qualification
+  })
+}
+
 export const onGetCustomerAnswers = async (customerId: string): Promise<ActionResult> => {
   return action(async () => {
     const access = await requireResourceAccess('customer', customerId, 'AGENT')
@@ -397,7 +509,29 @@ export const onGetCustomerAnswers = async (customerId: string): Promise<ActionRe
         phone: true,
         consentAt: true,
         questions: { select: { id: true, question: true, answered: true, stepKey: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
-        chatRooms: { select: { id: true, status: true, createdAt: true, flowCompletedAt: true } },
+        chatRooms: {
+          select: {
+            id: true,
+            status: true,
+            createdAt: true,
+            flowCompletedAt: true,
+            project: { select: { id: true, name: true, type: true, status: true } },
+            qualification: {
+              select: {
+                id: true,
+                propertyType: true,
+                budget: true,
+                purpose: true,
+                timeline: true,
+                contactPreference: true,
+                status: true,
+                notes: true,
+                updatedAt: true,
+              },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        },
       },
     })
     if (!customer) return { ok: false, error: 'FORBIDDEN', status: 403 }

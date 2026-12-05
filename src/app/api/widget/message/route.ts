@@ -4,9 +4,12 @@ import { handle, readJson, assertSameOrigin, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireWidgetSession } from '@/lib/widget-auth'
 import { MessageBody } from '@/lib/validation'
-import { advanceFlow, type FlowAnswer, type FlowStep } from '@/server/flow'
+import { logger } from '@/lib/logger'
+import { advanceFlow, getFlowStepsForTx, type FlowAnswer, type FlowStep } from '@/server/flow'
 import { generateGroundedAnswer } from '@/server/ai-answer'
 import { retrieveKnowledge } from '@/server/knowledge-retrieval'
+import { findActiveProjectByAnswer } from '@/server/projects'
+import { ensureLeadForRoom } from '@/server/leads'
 import { publishMessageCreated } from '@/server/conversation-ownership'
 
 export const POST = handle(async (req: Request): Promise<Response> => {
@@ -34,223 +37,329 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           data: { consentAt: new Date() },
         })
       }
-      return await handleFlowStep(room, await advanceFlow(client, room.domainId, room.currentStepKey, undefined))
+      const flowResult = await advanceFlow(client, room.domainId, room.currentStepKey, undefined)
+      if (flowResult.kind === 'config-changed') {
+        logger.warn('flow configuration changed during consent', {
+          domainId: room.domainId,
+          roomId: room.id,
+          currentStepKey: room.currentStepKey,
+        })
+        throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
+      }
+      return await handleFlowStep(room, flowResult)
     }
 
     case 'FLOW_ANSWER': {
-      if (room.status !== 'BOT') throw new HttpError(403, 'NOT_IN_BOT_MODE')
-      if (!room.consentAt) throw new HttpError(403, 'CONSENT_REQUIRED')
-      if (!room.customer) throw new HttpError(403, 'NO_CUSTOMER')
-
       // A missing/empty stepKey is never acceptable; the server owns the step.
       const stepKey = (input.stepKey ?? '').trim()
       if (!stepKey) throw new HttpError(400, 'MISSING_STEP_KEY')
 
-      // No active step -> nothing to answer.
-      if (!room.currentStepKey) throw new HttpError(400, 'NO_ACTIVE_STEP')
+      const normalizedAnswer = normalizeFlowAnswer(input.answer)
 
-      // Stale submission guard: client stepKey must match server-owned currentStepKey
-      if (stepKey !== room.currentStepKey) {
-        throw new HttpError(409, 'STALE_SUBMISSION')
-      }
+      const result = await client
+        .$transaction(async (tx): Promise<FlowAnswerResult> => {
+          // Lock the conversation row before reading any authoritative state.
+          // Every concurrent FLOW_ANSWER for this room now serializes here, so
+          // only the first request can advance the current step.
+          const locked = await tx.$queryRaw<
+            Array<{
+              id: string
+              currentStepKey: string | null
+              projectId: string | null
+              status: 'BOT' | 'WAITING_AGENT' | 'LIVE' | 'CLOSED'
+              customerId: string
+              consentAt: Date | null
+              flowCompletedAt: Date | null
+            }>
+          >`
+            SELECT "id", "currentStepKey", "projectId", "status", "customerId", "consentAt", "flowCompletedAt"
+            FROM "ChatRoom"
+            WHERE "id" = ${room.id}::uuid
+              AND "domainId" = ${room.domainId}::uuid
+            FOR UPDATE
+          `
+          const lockedRoom = locked[0]
+          if (!lockedRoom) throw new HttpError(404, 'ROOM_NOT_FOUND')
 
-      const result = await client.$transaction(async (tx) => {
-        // Idempotency: if a response already exists for this room+step, return saved state
-        const existing = await tx.customerResponses.findUnique({
-          where: { roomId_stepKey: { roomId: room.id, stepKey } },
-          select: { stepKey: true, answered: true },
-        })
-        if (existing) {
-          const currentStep = room.currentStepKey
-            ? await tx.flowStep.findFirst({
-                where: { domainId: room.domainId, key: room.currentStepKey },
-                select: { key: true, prompt: true, type: true, required: true, options: true, mapsTo: true },
-              })
-            : null
-          const stepPayload = currentStep
-            ? {
-                key: currentStep.key,
-                question: currentStep.prompt,
-                type: currentStep.type,
-                required: currentStep.required,
-                options: Array.isArray(currentStep.options)
-                  ? (currentStep.options as { value: string }[]).map((o) => o.value)
-                  : [],
-              }
-            : null
-          return {
-            kind: 'step' as const,
-            step: stepPayload,
-            savedAnswer: { stepKey, answer: existing.answered },
-            alreadyAnswered: true,
-            botMessageId: null as string | null,
-            answeredStep: null as FlowStep | null,
-            nextStep: null as FlowStep | null,
-            completed: false,
-          }
-        }
+          // Re-read ownership/consent after the lock. The pre-transaction room
+          // object may be stale.
+          if (lockedRoom.status !== 'BOT') throw new HttpError(403, 'NOT_IN_BOT_MODE')
+          if (!lockedRoom.consentAt) throw new HttpError(403, 'CONSENT_REQUIRED')
 
-        // Validate answer against current step using flow engine (inside transaction)
-        const flowResult = await advanceFlow(tx, room.domainId, room.currentStepKey, input.answer as FlowAnswer)
-
-        const normalizeAnswer = (a: typeof input.answer) =>
-          a == null ? null : Array.isArray(a) ? a.join(', ') : String(a)
-
-        // Invalid/missing required answer: do not persist, do not advance.
-        if (!flowResult.answeredStep) {
-          const current = flowResult.nextStep
-          const stepPayload = current
-            ? {
-                key: current.key,
-                question: current.prompt,
-                type: current.type,
-                required: current.required,
-                options: Array.isArray(current.options)
-                  ? (current.options as { value: string }[]).map((o) => (typeof o === 'string' ? o : o.value))
-                  : [],
-              }
-            : null
-          return {
-            kind: 'invalid' as const,
-            step: stepPayload,
-            savedAnswer: null,
-            botMessageId: null as string | null,
-            answeredStep: null as FlowStep | null,
-            nextStep: null as FlowStep | null,
-            completed: false,
-          }
-        }
-
-        const answeredStep = flowResult.answeredStep
-
-        if (!flowResult.completed) {
-          const nextStep = flowResult.nextStep!
-          // Upsert answer (idempotent via compound unique constraint roomId_stepKey)
-          await tx.customerResponses.upsert({
+          // Idempotency: the answer uniqueness constraint is (roomId, stepKey).
+          // A replay of the same answer must not advance the flow again.
+          const existing = await tx.customerResponses.findUnique({
             where: { roomId_stepKey: { roomId: room.id, stepKey } },
-            create: {
+            select: { stepKey: true, answered: true },
+          })
+
+          if (existing) {
+            if (existing.answered !== normalizedAnswer) {
+              // The step was already accepted with a different answer. Never
+              // overwrite the accepted answer.
+              throw new HttpError(409, 'STALE_SUBMISSION')
+            }
+
+            const steps = lockedRoom.currentStepKey
+              ? await getFlowStepsForTx(tx, room.domainId)
+              : []
+            const currentStep = lockedRoom.currentStepKey
+              ? (steps.find((s) => s.key === lockedRoom.currentStepKey) ?? null)
+              : null
+
+            if (lockedRoom.currentStepKey && !currentStep) {
+              logFlowConfigurationChanged(room, lockedRoom.currentStepKey, steps.length, 'duplicate')
+              throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
+            }
+
+            return {
+              kind: 'duplicate',
+              step: toStepPayload(currentStep),
+              savedAnswer: { stepKey, answer: existing.answered },
+              flowCompleted: lockedRoom.flowCompletedAt != null,
+              roomStatus: lockedRoom.status,
+              botMessageId: null,
+            }
+          }
+
+          if (!lockedRoom.currentStepKey) throw new HttpError(400, 'NO_ACTIVE_STEP')
+
+          // Load the active flow only for this room's tenant.
+          const steps = await getFlowStepsForTx(tx, room.domainId)
+          const currentStep = steps.find((s) => s.key === lockedRoom.currentStepKey) ?? null
+          if (!currentStep) {
+            logFlowConfigurationChanged(room, lockedRoom.currentStepKey, steps.length, 'answer')
+            throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
+          }
+
+          // The submitted step must be the authoritative current step.
+          if (stepKey !== lockedRoom.currentStepKey) {
+            throw new HttpError(409, 'STALE_SUBMISSION')
+          }
+
+          const flowResult = await advanceFlow(
+            tx,
+            room.domainId,
+            lockedRoom.currentStepKey,
+            input.answer as FlowAnswer,
+            steps
+          )
+
+          if (flowResult.kind === 'config-changed') {
+            logFlowConfigurationChanged(room, lockedRoom.currentStepKey, steps.length, 'advance')
+            throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
+          }
+
+          // Invalid/missing required answer: do not persist, do not advance.
+          if (!flowResult.answeredStep) {
+            return {
+              kind: 'invalid',
+              step: toStepPayload(flowResult.nextStep),
+              savedAnswer: null,
+              flowCompleted: false,
+              roomStatus: lockedRoom.status,
+              botMessageId: null,
+            }
+          }
+
+          const answeredStep = flowResult.answeredStep
+
+          // A project step is dynamic (its options are generated from the
+          // tenant's live projects), so the definitive check happens here,
+          // inside the locked transaction, against the CURRENT domain. An
+          // unknown, archived, unpublished or cross-tenant project is rejected
+          // before any answer is persisted.
+          let selectedProjectId: string | null = null
+          if (answeredStep.qualificationField === 'PROJECT' && input.answer != null) {
+            const projectAnswer = Array.isArray(input.answer)
+              ? String(input.answer[0] ?? '')
+              : String(input.answer)
+            const project = await findActiveProjectByAnswer(room.domainId, projectAnswer, tx)
+            if (!project) throw new HttpError(422, 'PROJECT_UNAVAILABLE')
+            selectedProjectId = project.id
+          }
+
+          // Persist the answer against the step that was actually answered.
+          // The row lock + existing check above guarantee one insert.
+          await tx.customerResponses.create({
+            data: {
               roomId: room.id,
-              customerId: room.customer!.id,
+              customerId: lockedRoom.customerId,
               stepKey,
               question: answeredStep.prompt,
-              answered: normalizeAnswer(input.answer),
-            },
-            update: {
-              answered: normalizeAnswer(input.answer),
+              answered: normalizedAnswer,
             },
           })
 
           // Apply mapsTo from the ANSWERED step, never the next step.
           if (answeredStep.mapsTo !== 'NONE' && input.answer != null) {
-            const val = normalizeAnswer(input.answer) as string
+            const val = normalizedAnswer as string
             const updateData: Record<string, string> = {}
             if (answeredStep.mapsTo === 'NAME') updateData.name = val
             if (answeredStep.mapsTo === 'EMAIL') updateData.email = val
             if (answeredStep.mapsTo === 'PHONE') updateData.phone = val
-            await tx.customer.update({ where: { id: room.customer!.id }, data: updateData })
+            await tx.customer.update({ where: { id: lockedRoom.customerId }, data: updateData })
           }
 
-          // Advance step
+          // Project and qualification answers also project into the structured
+          // LeadQualification row. This never touches CustomerResponses, so the
+          // original questionnaire history stays immutable and distinguishable
+          // from later agent edits.
+          const qualificationColumn = qualificationColumnFor(answeredStep.qualificationField)
+          if (qualificationColumn && input.answer != null && normalizedAnswer) {
+            const fieldValue = { [qualificationColumn]: normalizedAnswer }
+            await tx.leadQualification.upsert({
+              where: { roomId: room.id },
+              create: { roomId: room.id, domainId: room.domainId, ...fieldValue },
+              update: fieldValue,
+            })
+          }
+
+          if (!flowResult.completed) {
+            const nextStep = flowResult.nextStep
+            if (!nextStep) {
+              // Defensive: a non-complete result without a next step means the
+              // configuration changed between validation and advancement.
+              logFlowConfigurationChanged(room, lockedRoom.currentStepKey, steps.length, 'missing-next')
+              throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
+            }
+
+            await tx.chatRoom.update({
+              where: { id: room.id },
+              data: {
+                currentStepKey: nextStep.key,
+                lastActivityAt: new Date(),
+                ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
+              },
+            })
+
+            // Capture a sales lead as soon as contact information and project
+            // association are known. Idempotent per conversation.
+            await ensureLeadForRoom(tx, room.id)
+
+            const botMsg = await tx.chatMessage.create({
+              data: {
+                chatRoomId: room.id,
+                message: nextStep.prompt,
+                senderType: 'BOT',
+                kind: 'FLOW_PROMPT',
+              },
+            })
+
+            return {
+              kind: 'step',
+              step: toStepPayload(nextStep),
+              savedAnswer: { stepKey, answer: input.answer },
+              flowCompleted: false,
+              roomStatus: lockedRoom.status,
+              botMessageId: botMsg.id,
+            }
+          }
+
+          // Final answer: persist completion only after the answer and mapping
+          // above have been written in this same transaction. The room stays in
+          // BOT; questionnaire completion is not a conversation close.
           await tx.chatRoom.update({
             where: { id: room.id },
-            data: { currentStepKey: nextStep.key, lastActivityAt: new Date() },
-          })
-
-          // Create bot message for next step
-          const botMsg = await tx.chatMessage.create({
             data: {
-              chatRoomId: room.id,
-              message: nextStep.prompt,
-              senderType: 'BOT',
-              kind: 'FLOW_PROMPT',
+              flowCompletedAt: new Date(),
+              currentStepKey: null,
+              lastActivityAt: new Date(),
+              ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
             },
           })
+
+          await ensureLeadForRoom(tx, room.id)
+
+          // A completed qualification with a selected project is qualified;
+          // otherwise leave the row at NEW (or preserve an existing status).
+          if (selectedProjectId ?? lockedRoom.projectId) {
+            await tx.leadQualification.upsert({
+              where: { roomId: room.id },
+              create: { roomId: room.id, domainId: room.domainId, status: 'QUALIFIED' },
+              update: { status: 'QUALIFIED' },
+            })
+          }
 
           return {
-            kind: 'step' as const,
-            step: {
-              key: nextStep.key,
-              question: nextStep.prompt,
-              type: nextStep.type,
-              required: nextStep.required,
-              options: nextStep.options ? nextStep.options.map((o) => o.value) : [],
-            },
+            kind: 'complete',
+            step: null,
             savedAnswer: { stepKey, answer: input.answer },
-            botMessageId: botMsg.id,
-            answeredStep,
-            nextStep,
-            completed: false,
+            flowCompleted: true,
+            roomStatus: lockedRoom.status,
+            botMessageId: null,
           }
-        } else {
-          // Flow complete: persist final answer, apply mapsTo, set flowCompletedAt.
-          await tx.customerResponses.upsert({
-            where: { roomId_stepKey: { roomId: room.id, stepKey } },
-            create: {
+        })
+        .catch((error: unknown) => {
+          // A uniqueness conflict can only happen if another writer bypassed the
+          // row lock. The transaction has rolled back; return a safe conflict
+          // instead of a raw database error.
+          if (isUniqueConstraintError(error)) {
+            logger.warn('flow answer uniqueness conflict', {
+              domainId: room.domainId,
               roomId: room.id,
-              customerId: room.customer.id,
               stepKey,
-              question: answeredStep.prompt,
-              answered: normalizeAnswer(input.answer),
-            },
-            update: {
-              answered: normalizeAnswer(input.answer),
-            },
-          })
-
-          if (answeredStep.mapsTo !== 'NONE' && input.answer != null) {
-            const val = normalizeAnswer(input.answer) as string
-            const updateData: Record<string, string> = {}
-            if (answeredStep.mapsTo === 'NAME') updateData.name = val
-            if (answeredStep.mapsTo === 'EMAIL') updateData.email = val
-            if (answeredStep.mapsTo === 'PHONE') updateData.phone = val
-            await tx.customer.update({ where: { id: room.customer.id }, data: updateData })
+            })
+            throw new HttpError(409, 'STALE_SUBMISSION')
           }
-
-          await tx.chatRoom.update({
-            where: { id: room.id },
-            data: { flowCompletedAt: new Date(), currentStepKey: null, lastActivityAt: new Date() },
-          })
-
-          return { kind: 'complete' as const, savedAnswer: { stepKey, answer: input.answer }, botMessageId: null as string | null, answeredStep, nextStep: null as FlowStep | null, completed: true }
-        }
-      })
+          throw error
+        })
 
       if (result.kind === 'invalid') {
         return NextResponse.json({
           ok: true,
           flowCompleted: false,
           currentStep: result.step ?? undefined,
-          room: { status: room.status },
+          room: { status: result.roomStatus },
           messages: [],
         })
       }
 
       if (result.kind === 'step') {
-        if (result.botMessageId) await publishMessageCreated(room.id, result.botMessageId, room.domainId)
+        // Publish only after the transaction has committed.
+        if (result.botMessageId) {
+          await publishMessageCreated(room.id, result.botMessageId, room.domainId)
+        }
         const messages = result.botMessageId
-          ? [{ id: result.botMessageId, senderType: 'BOT' as const, kind: 'FLOW_PROMPT', content: result.step?.question ?? '' }]
+          ? [
+              {
+                id: result.botMessageId,
+                senderType: 'BOT' as const,
+                kind: 'FLOW_PROMPT',
+                content: result.step?.question ?? '',
+              },
+            ]
           : []
         return NextResponse.json({
           ok: true,
           flowCompleted: false,
           currentStep: result.step ?? undefined,
           savedAnswer: result.savedAnswer,
-          room: { status: room.status },
+          room: { status: result.roomStatus },
           messages,
         })
       }
 
-      const chatBot = await client.chatBot.findUnique({ where: { domainId: room.domainId } })
-      const actions = []
-      if (chatBot?.bookingEnabled) actions.push({ type: 'book', label: 'Book a call' })
-      if (chatBot?.handoffEnabled) actions.push({ type: 'handoff', label: 'Talk to a person' })
-      actions.push({ type: 'finish', label: 'No thanks' })
+      if (result.kind === 'duplicate') {
+        const actions = result.flowCompleted ? await getCompletionActions(room.domainId) : undefined
+        return NextResponse.json({
+          ok: true,
+          flowCompleted: result.flowCompleted,
+          currentStep: result.step ?? null,
+          savedAnswer: result.savedAnswer,
+          room: { status: result.roomStatus },
+          messages: [],
+          ...(actions ? { actions } : {}),
+        })
+      }
+
+      const actions = await getCompletionActions(room.domainId)
       return NextResponse.json({
         ok: true,
         flowCompleted: true,
         currentStep: null,
         savedAnswer: result.savedAnswer,
-        room: { status: room.status },
+        room: { status: result.roomStatus },
         messages: [],
         actions,
       })
@@ -278,10 +387,27 @@ export const POST = handle(async (req: Request): Promise<Response> => {
         })
       }
 
-      // Retrieve active knowledge for this domain, ranked by keyword relevance
+      // The selected project (if any) must still be active/public in this
+      // domain. An archived project resolves to null here, so its knowledge can
+      // never leak after archiving.
+      const project = room.projectId
+        ? await client.realEstateProject.findFirst({
+            where: {
+              id: room.projectId,
+              domainId: room.domainId,
+              status: 'ACTIVE',
+              isPublic: true,
+            },
+            select: { id: true, name: true },
+          })
+        : null
+
+      // Retrieve active knowledge for this domain and selected project, ranked
+      // by keyword relevance. General company knowledge is always included.
       const retrieval = await retrieveKnowledge({
         domainId: room.domainId,
         question: input.content,
+        projectId: project?.id ?? null,
       })
 
       // Determine locale: visitor preference -> app fallback ('en')
@@ -292,6 +418,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
         question: input.content,
         knowledge: retrieval.candidates,
         locale,
+        projectName: project?.name ?? null,
       })
 
       // Atomically claim the room for AI response and persist the AI message in one
@@ -362,6 +489,119 @@ export const POST = handle(async (req: Request): Promise<Response> => {
   throw new HttpError(400, 'VALIDATION', { issues: [{ path: ['kind'], message: 'Unknown message kind' }] })
 })
 
+type FlowStepPayload = {
+  key: string
+  question: string
+  type: string
+  required: boolean
+  options: string[]
+} | null
+
+type FlowAnswerResult =
+  | {
+      kind: 'step'
+      step: FlowStepPayload
+      savedAnswer: { stepKey: string; answer: unknown }
+      flowCompleted: false
+      roomStatus: string
+      botMessageId: string | null
+    }
+  | {
+      kind: 'complete'
+      step: null
+      savedAnswer: { stepKey: string; answer: unknown }
+      flowCompleted: true
+      roomStatus: string
+      botMessageId: null
+    }
+  | {
+      kind: 'duplicate'
+      step: FlowStepPayload
+      savedAnswer: { stepKey: string; answer: string | null }
+      flowCompleted: boolean
+      roomStatus: string
+      botMessageId: null
+    }
+  | {
+      kind: 'invalid'
+      step: FlowStepPayload
+      savedAnswer: null
+      flowCompleted: false
+      roomStatus: string
+      botMessageId: null
+    }
+
+function normalizeFlowAnswer(answer: FlowAnswer | null): string | null {
+  if (answer == null) return null
+  return Array.isArray(answer) ? answer.join(', ') : String(answer)
+}
+
+type QualificationColumn =
+  | 'propertyType'
+  | 'budget'
+  | 'purpose'
+  | 'timeline'
+  | 'contactPreference'
+
+/** Maps a configurable flow qualification field to its structured column. */
+function qualificationColumnFor(field: string): QualificationColumn | null {
+  switch (field) {
+    case 'PROPERTY_TYPE':
+      return 'propertyType'
+    case 'BUDGET':
+      return 'budget'
+    case 'PURPOSE':
+      return 'purpose'
+    case 'TIMELINE':
+      return 'timeline'
+    case 'CONTACT_PREFERENCE':
+      return 'contactPreference'
+    default:
+      return null
+  }
+}
+
+function toStepPayload(step: FlowStep | null): FlowStepPayload {
+  if (!step) return null
+  return {
+    key: step.key,
+    question: step.prompt,
+    type: step.type,
+    required: step.required,
+    options: Array.isArray(step.options) ? step.options.map((o) => o.value) : [],
+  }
+}
+
+function logFlowConfigurationChanged(
+  room: { id: string; domainId: string },
+  currentStepKey: string,
+  activeStepCount: number,
+  phase: 'answer' | 'duplicate' | 'advance' | 'missing-next'
+) {
+  logger.warn('flow configuration changed', {
+    domainId: room.domainId,
+    roomId: room.id,
+    currentStepKey,
+    activeStepCount,
+    phase,
+  })
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: unknown }).code
+  return code === 'P2002'
+}
+
+async function getCompletionActions(domainId: string) {
+  const chatBot = await client.chatBot.findUnique({ where: { domainId } })
+  const actions: Array<{ type: string; label: string }> = []
+  if (chatBot?.bookingEnabled) actions.push({ type: 'book', label: 'Book a call' })
+  if (chatBot?.handoffEnabled) actions.push({ type: 'handoff', label: 'Talk to a person' })
+  actions.push({ type: 'finish', label: 'No thanks' })
+  return actions
+}
+
 async function handleFlowStep(
   room: { domainId: string; currentStepKey: string | null; id: string; status: string },
   result: { kind: string; nextStep?: FlowStep | null; step?: any }
@@ -403,4 +643,3 @@ async function handleFlowStep(
     flowCompleted: true,
   })
 }
-

@@ -53,7 +53,7 @@ const MaxMenu = ({ current, domains, onExpand, onSignOut }: Props) => {
               {...menu}
               key={key}
               current={current}
-              query={menu.path === 'flow' ? domainQuery : undefined}
+              query={menu.path === 'flow' || menu.path === 'projects' ? domainQuery : undefined}
             />
           ))}
           <DomainMenu domains={domains} />

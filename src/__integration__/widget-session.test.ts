@@ -67,10 +67,11 @@ describe('widget session lifecycle', () => {
     const json = await res.json()
     expect(json.ok).toBe(true)
     expect(json.sessionToken).toBeDefined()
-    expect(json.chatRoomId).toBe('room-1')
-    // chatRoom.create called once with nested customer create
+    // The route generates the UUID up front so the encrypted token can be
+    // bound to the room id (AAD); the response must match the inserted row.
     expect(mockCreate).toHaveBeenCalledTimes(1)
     const createData = mockCreate.mock.calls[0][0].data
+    expect(json.chatRoomId).toBe(createData.id)
     expect(createData.customerId).toBe('customer-1')
     expect(createData.customer).toBeUndefined()
     expect(createData.customerId).toBeDefined()

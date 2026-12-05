@@ -42,7 +42,7 @@ export const MinMenu = ({
               {...menu}
               key={key}
               current={current}
-              query={menu.path === 'flow' ? domainQuery : undefined}
+              query={menu.path === 'flow' || menu.path === 'projects' ? domainQuery : undefined}
             />
           ))}
           <DomainMenu

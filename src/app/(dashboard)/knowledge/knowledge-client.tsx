@@ -9,6 +9,8 @@ type KnowledgeItem = {
   title: string
   content: string
   category: string | null
+  projectId: string | null
+  project?: { id: string; name: string } | null
   isActive: boolean
   createdAt: Date
   updatedAt: Date
@@ -18,12 +20,14 @@ type KnowledgeClientProps = {
   domainId: string
   domains: Array<{ id: string; name: string }>
   initialItems: KnowledgeItem[]
+  projects: Array<{ id: string; name: string; status: string }>
 }
 
 export function KnowledgeClient({
   domainId,
   domains,
   initialItems,
+  projects,
 }: KnowledgeClientProps) {
   const router = useRouter()
   const [items, setItems] = useState<KnowledgeItem[]>(initialItems)
@@ -32,18 +36,27 @@ export function KnowledgeClient({
     title: string
     content: string
     category: string
+    projectId: string
     isActive: boolean
   }>({
     title: '',
     content: '',
     category: '',
+    projectId: '',
     isActive: true,
   })
 
-  const onAdd = () => setForm({ title: '', content: '', category: '', isActive: true })
+  const onAdd = () =>
+    setForm({ title: '', content: '', category: '', projectId: '', isActive: true })
 
   const onEdit = (item: KnowledgeItem) => {
-    setForm({ title: item.title, content: item.content, category: item.category ?? '', isActive: item.isActive })
+    setForm({
+      title: item.title,
+      content: item.content,
+      category: item.category ?? '',
+      projectId: item.projectId ?? '',
+      isActive: item.isActive,
+    })
     setEditing(item)
   }
 
@@ -53,11 +66,12 @@ export function KnowledgeClient({
       title: form.title,
       content: form.content,
       category: form.category || undefined,
+      projectId: form.projectId || null,
       isActive: form.isActive,
     })
     if ((res as any)?.ok) {
       setEditing(null)
-      setForm({ title: '', content: '', category: '', isActive: true })
+      setForm({ title: '', content: '', category: '', projectId: '', isActive: true })
       onGetKnowledgeItems(domainId)
         .then((r: any) => { if (r?.ok) setItems((r.data as any).items || []) })
     }
@@ -76,6 +90,7 @@ export function KnowledgeClient({
       title: item.title,
       content: item.content,
       category: item.category || undefined,
+      projectId: item.projectId,
       isActive: !item.isActive,
     })
     if ((res as any)?.ok) {
@@ -137,6 +152,9 @@ export function KnowledgeClient({
                                 {item.category}
                               </span>
                             )}
+                            <span className="text-[10px] text-emerald-600 bg-emerald-50/50 px-2 py-0.5 rounded">
+                              {item.project?.name || 'General company'}
+                            </span>
                           </div>
                           <div className="text-sm font-medium truncate">{item.title}</div>
                           <div className="text-[10px] text-muted-foreground line-clamp-2">{item.content}</div>
@@ -194,6 +212,24 @@ export function KnowledgeClient({
                       className="w-full px-2 py-1 rounded border text-sm"
                       placeholder="e.g. Pricing, Locations, Process"
                     />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <label className="text-xs font-bold text-muted-foreground">
+                      Applies to
+                    </label>
+                    <select
+                      value={form.projectId}
+                      onChange={(e) => setForm({ ...form, projectId: e.target.value })}
+                      className="w-full dark:bg-black dark:text-white px-2 py-1 rounded border text-sm"
+                    >
+                      <option value="">General company knowledge</option>
+                      {projects.map((project) => (
+                        <option key={project.id} value={project.id}>
+                          {project.name}
+                          {project.status !== 'ACTIVE' ? ` (${project.status})` : ''}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div className="flex items-center gap-2">
                     <label className="text-xs font-bold text-muted-foreground">Active</label>

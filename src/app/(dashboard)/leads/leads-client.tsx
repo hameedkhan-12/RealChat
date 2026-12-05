@@ -82,6 +82,11 @@ export function LeadsClient({
               <th className="p-3 text-sm font-medium text-muted-foreground">Name</th>
               <th className="p-3 text-sm font-medium text-muted-foreground">Email</th>
               <th className="p-3 text-sm font-medium text-muted-foreground">Phone</th>
+              <th className="p-3 text-sm font-medium text-muted-foreground">Project</th>
+              <th className="p-3 text-sm font-medium text-muted-foreground">Qualification</th>
+              <th className="p-3 text-sm font-medium text-muted-foreground">Stage</th>
+              <th className="p-3 text-sm font-medium text-muted-foreground">Agent</th>
+              <th className="p-3 text-sm font-medium text-muted-foreground">Next follow-up</th>
               <th className="p-3 text-sm font-medium text-muted-foreground">Consent</th>
               <th className="p-3 text-sm font-medium text-muted-foreground">Created</th>
               <th className="p-3 text-sm font-medium text-muted-foreground text-right">Actions</th>
@@ -90,12 +95,16 @@ export function LeadsClient({
           <tbody>
             {leads.length === 0 ? (
               <tr>
-                <td colSpan={6} className="p-3 text-muted-foreground text-center">
+                <td colSpan={11} className="p-3 text-muted-foreground text-center">
                   No leads yet
                 </td>
               </tr>
             ) : (
-              leads.map((l: any) => (
+              leads.map((l: any) => {
+                const latestRoom = l.chatRooms?.[0]
+                const lead = latestRoom?.lead
+                const nextFollowUp = lead?.followUps?.[0]
+                return (
                 <tr key={l.id} className="border-b hover:bg-muted/50">
                   <td className="p-3 text-sm">
                     <Link
@@ -107,6 +116,31 @@ export function LeadsClient({
                   </td>
                   <td className="p-3 text-sm">{l.email || '—'}</td>
                   <td className="p-3 text-sm">{l.phone || '—'}</td>
+                  <td className="p-3 text-sm">{latestRoom?.project?.name || '—'}</td>
+                  <td className="p-3 text-sm">
+                    {latestRoom?.qualification?.status ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-muted">
+                        {latestRoom.qualification.status}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="p-3 text-sm">
+                    {lead?.status ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700">
+                        {lead.status.replaceAll('_', ' ')}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="p-3 text-sm">{lead?.assignedTo?.fullname || '—'}</td>
+                  <td className="p-3 text-sm text-[11px]">
+                    {nextFollowUp
+                      ? `${nextFollowUp.title} (${new Date(nextFollowUp.dueAt).toLocaleDateString()})`
+                      : '—'}
+                  </td>
                   <td className="p-3 text-sm">
                     {l.consentAt ? (
                       <span className="text-xs text-emerald-600">Yes</span>
@@ -127,7 +161,8 @@ export function LeadsClient({
                     </button>
                   </td>
                 </tr>
-              ))
+                )
+              })
             )}
           </tbody>
         </table>

@@ -92,6 +92,23 @@ export const client = {
     update: vi.fn(),
     delete: vi.fn(),
   },
+  realEstateProject: {
+    findMany: vi.fn(),
+    findFirst: vi.fn(),
+    findUnique: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+  },
+  leadQualification: {
+    findUnique: vi.fn(),
+    findFirst: vi.fn(),
+    findMany: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    upsert: vi.fn(),
+    delete: vi.fn(),
+  },
   $transaction: vi.fn(async (cb) => cb(client)),
 }
 

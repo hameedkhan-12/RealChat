@@ -25,6 +25,12 @@ beforeAll(() => {
   vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', 'pk_test_integration')
   vi.stubEnv('PUSHER_SECRET', 'test-pusher-secret')
   vi.stubEnv('PUSHER_KEY', 'test-pusher-key')
+  // Fixed 32-byte key (64 hex characters) for deterministic session-token
+  // encryption tests.
+  vi.stubEnv(
+    'WIDGET_SESSION_TOKEN_KEY',
+    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  )
 
   if (!process.env.DATABASE_URL) {
     throw new Error('DATABASE_URL must be set to run real-PG integration tests')

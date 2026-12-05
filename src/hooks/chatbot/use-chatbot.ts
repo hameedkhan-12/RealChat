@@ -174,6 +174,10 @@ export const useChatBot = ({
   // start a second initialization.
   const initLockRef = useRef(false)
   const sessionReadyRef = useRef(false)
+  // Only one questionnaire answer may be in flight at a time. The server is the
+  // concurrency authority; this guard avoids duplicate optimistic bubbles and
+  // duplicate requests from a double submit/click.
+  const flowSubmittingRef = useRef(false)
 
   // Stable dependency for the UTM object, which callers may recreate per render.
   const utmJson = utm && Object.keys(utm).length > 0 ? JSON.stringify(utm) : ''
@@ -430,6 +434,7 @@ export const useChatBot = ({
           const data = await res.json()
           if (data.ok && data.messages && !cancelled) {
             if (data.status) setStatus(data.status)
+            if ('currentStepKey' in data) setCurrentStepKey(data.currentStepKey ?? null)
             setOnChats((prev) => mergeServerMessages(prev, data.messages))
           }
         }
@@ -464,6 +469,7 @@ export const useChatBot = ({
         | null
       if (!data?.ok) return
       if (data.status) setStatus(data.status)
+      if ('currentStepKey' in data) setCurrentStepKey(data.currentStepKey ?? null)
       if (Array.isArray(data.messages)) {
         setOnChats((prev) => mergeServerMessages(prev, data.messages!))
       }
@@ -562,7 +568,17 @@ export const useChatBot = ({
   const sendMessage = useCallback(
     async (text: string, answer?: string | null) => {
       if (!sessionToken || status === 'CLOSED') return
+      // The server serializes and deduplicates answers. This ref only prevents
+      // the same tab from firing two requests for one click/submit.
+      if (flowSubmittingRef.current) return
+
       const stepKey = currentStepKey ?? ''
+      if (!stepKey) {
+        setError('Questionnaire state is out of date. Please refresh the page.')
+        return
+      }
+
+      flowSubmittingRef.current = true
       const answerValue = answer ?? text
       const idempotencyKey = crypto.randomUUID()
 
@@ -582,41 +598,57 @@ export const useChatBot = ({
           }),
         })
         setOnAiTyping(false)
-        if (!res.ok) {
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data?.ok) {
           setOnChats((prev) => prev.filter((m) => m !== userMsg))
-          setError('Failed to send message')
-          return
-        }
-        const data = await res.json()
-        if (!data.ok) {
-          setOnChats((prev) => prev.filter((m) => m !== userMsg))
-          setError('Failed to send message')
+          const code = data?.error
+          if (code === 'STALE_SUBMISSION') {
+            setError('This question has already been answered. Updating…')
+            void reconcileFromServer()
+          } else if (code === 'FLOW_CONFIGURATION_CHANGED') {
+            setError('This questionnaire was updated. Please refresh the page.')
+            void reconcileFromServer()
+          } else if (code === 'NOT_IN_BOT_MODE') {
+            setError('A person is handling this conversation.')
+            void reconcileFromServer()
+          } else if (code === 'NO_ACTIVE_STEP') {
+            setError('This questionnaire has ended.')
+            void reconcileFromServer()
+          } else {
+            setError('Failed to send message')
+          }
           return
         }
 
+        // The server response is authoritative for the next step.
         if (data.currentStep) {
           setCurrentStepKey(data.currentStep.key)
-          // Attach the persisted id so the matching Pusher event updates this
-          // bubble instead of appending a duplicate.
+          // Only append a prompt that the server actually persisted. Duplicate
+          // replays and invalid answers return the current step without a new
+          // message, so appending here would create a duplicate bubble.
           const serverBotId = Array.isArray(data.messages) ? data.messages[0]?.id : undefined
-          const botMsg: ChatMessageType = {
-            id: serverBotId,
-            role: 'assistant',
-            content: data.currentStep.question,
-            options: Array.isArray(data.currentStep.options) ? data.currentStep.options : [],
-          }
-          setOnChats((prev) => {
-            const index = botMsg.id ? prev.findIndex((m) => m.id === botMsg.id) : -1
-            if (index >= 0) {
-              const next = [...prev]
-              next[index] = { ...next[index], ...botMsg }
-              return next
+          if (serverBotId) {
+            const botMsg: ChatMessageType = {
+              id: serverBotId,
+              role: 'assistant',
+              content: data.currentStep.question,
+              options: Array.isArray(data.currentStep.options) ? data.currentStep.options : [],
             }
-            return [...prev, botMsg]
-          })
-        }
-        if (data.flowCompleted) {
+            setOnChats((prev) => {
+              const index = prev.findIndex((m) => m.id === serverBotId)
+              if (index >= 0) {
+                const next = [...prev]
+                next[index] = { ...next[index], ...botMsg }
+                return next
+              }
+              return [...prev, botMsg]
+            })
+          }
+        } else if (data.flowCompleted) {
           setCurrentStepKey(null)
+        }
+
+        if (data.flowCompleted) {
           setStatus('BOT')
           const actionsMsg: ChatMessageType = {
             role: 'assistant',
@@ -624,15 +656,23 @@ export const useChatBot = ({
             widget: 'chat-ended',
             widgetData: { actions: data.actions ?? [] },
           }
-          setOnChats((prev) => [...prev, actionsMsg])
+          // A retry of the final answer must not append a second actions bubble.
+          setOnChats((prev) =>
+            prev[prev.length - 1]?.widget === 'chat-ended' ? prev : [...prev, actionsMsg],
+          )
         }
       } catch {
         setOnChats((prev) => prev.filter((m) => m !== userMsg))
         setOnAiTyping(false)
         setError('Failed to send message')
+        // The request may have committed even if the response was lost. Pull
+        // the persisted messages/step so a retry does not duplicate a prompt.
+        void reconcileFromServer()
+      } finally {
+        flowSubmittingRef.current = false
       }
     },
-    [sessionToken, currentStepKey, status]
+    [sessionToken, currentStepKey, status, reconcileFromServer]
   )
 
   const handleSendMessage = async (values: { content?: string }) => {

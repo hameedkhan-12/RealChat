@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { z } from 'zod'
-import { readJson, handle } from '@/lib/http'
+import { readJson, handle, assertSameOrigin } from '@/lib/http'
 import { HttpError, AuthError } from '@/lib/errors'
 
 async function makeRequest(body: string, contentType = 'application/json'): Promise<Request> {
@@ -51,6 +51,27 @@ describe('readJson', () => {
     const req = await makeRequest(JSON.stringify({ n: '5' }))
     const data = await readJson(req, schema)
     expect(data.n).toBe(5)
+  })
+})
+
+describe('assertSameOrigin', () => {
+  it('allows same-origin and non-browser requests', () => {
+    expect(() =>
+      assertSameOrigin(
+        new Request('http://localhost/test', { headers: { 'sec-fetch-site': 'same-origin' } }),
+      ),
+    ).not.toThrow()
+    expect(() => assertSameOrigin(new Request('http://localhost/test'))).not.toThrow()
+  })
+
+  it('rejects cross-site, same-site, and none browser requests', () => {
+    for (const site of ['cross-site', 'same-site', 'none']) {
+      expect(() =>
+        assertSameOrigin(
+          new Request('http://localhost/test', { headers: { 'sec-fetch-site': site } }),
+        ),
+      ).toThrow('CROSS_SITE_BLOCKED')
+    }
   })
 })
 
