@@ -32,6 +32,7 @@ export default async function ConversationDetailPage({
       lastActivityAt: true,
       createdAt: true,
       flowCompletedAt: true,
+      channel: true,
       project: { select: { id: true, name: true, type: true, status: true } },
       qualification: {
         select: {
@@ -94,6 +95,7 @@ export default async function ConversationDetailPage({
               customer,
               flowCompletedAt: room.flowCompletedAt,
               assignedAgent,
+              channel: room.channel,
             }}
             domainId={room.domainId}
             initialMessages={messages}

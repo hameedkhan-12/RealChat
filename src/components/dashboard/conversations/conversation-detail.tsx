@@ -32,6 +32,7 @@ type Conversation = {
   }
   flowCompletedAt: Date | null
   assignedAgent?: { id: string; fullname: string | null } | null
+  channel?: 'WIDGET' | 'WHATSAPP'
 }
 
 type Props = {

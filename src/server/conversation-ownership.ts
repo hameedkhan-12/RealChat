@@ -313,6 +313,7 @@ type LockedRoom = {
   domainId: string
   status: ChatRoomStatus
   assignedToUserId: string | null
+  channel: 'WIDGET' | 'WHATSAPP'
 }
 
 /** Lock the room row for the duration of the surrounding transaction.
@@ -320,7 +321,7 @@ type LockedRoom = {
  *  ownership transitions block on this row until the message commits. */
 async function lockRoom(tx: Prisma.TransactionClient, roomId: string): Promise<LockedRoom | null> {
   const rows = await tx.$queryRaw<LockedRoom[]>`
-    SELECT "id", "domainId", "status", "assignedToUserId"
+    SELECT "id", "domainId", "status", "assignedToUserId", "channel"
     FROM "ChatRoom"
     WHERE "id" = ${roomId}::uuid
     FOR UPDATE
@@ -357,7 +358,7 @@ export async function createAgentMessage(
       where: { chatRoomId: input.roomId, idempotencyKey: input.idempotencyKey },
       select: MESSAGE_SELECT,
     })
-    if (existing) return existing
+    if (existing) return { ...existing, channel: room.channel }
   }
 
   const message = await tx.chatMessage.create({
@@ -367,6 +368,8 @@ export async function createAgentMessage(
       senderType: 'AGENT',
       senderUserId: input.clerkUserId,
       idempotencyKey: input.idempotencyKey ?? null,
+      deliveryStatus: room.channel === 'WHATSAPP' ? 'QUEUED' : null,
+      metadata: room.channel === 'WHATSAPP' ? { channel: 'WHATSAPP' } : undefined,
     },
     select: MESSAGE_SELECT,
   })
@@ -376,5 +379,5 @@ export async function createAgentMessage(
     data: { lastActivityAt: new Date() },
   })
 
-  return message
+  return { ...message, channel: room.channel }
 }

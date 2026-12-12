@@ -29,6 +29,8 @@ Never commit `.env` files. Required production variables (see `.env.example` for
 - `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` — LLM provider
 - `NEXT_PUBLIC_APP_URL` — Application base URL
 - `WIDGET_SESSION_TOKEN_KEY` — 32-byte AES-256-GCM key (base64 or 64-char hex) for encrypted session-token recovery. **Required in production.**
+- `COMMUNICATION_SECRET_KEY` — optional 32-byte key for encrypting stored WhatsApp access tokens (derived from `WIDGET_SESSION_TOKEN_KEY` when omitted)
+- `WHATSAPP_APP_SECRET` + `WHATSAPP_VERIFY_TOKEN` — required as a pair to enable the official Cloud API webhook. `WHATSAPP_GRAPH_VERSION` defaults to `v21.0`.
 
 Server-only secrets must never be exposed through `NEXT_PUBLIC_` variables.
 
@@ -125,6 +127,23 @@ If data corruption is suspected, follow the restoration procedure in `docs/BACKU
 ## Health Checks
 
 `GET /api/health` returns `{status: "ok", timestamp, env, service}`. Use this for load balancer and uptime monitoring. It does not check database connectivity (liveness only).
+
+## Communications (P1.4)
+
+- Apply `prisma/migrations/20261206180000_add_communications` and `20261207100000_add_communication_delivery_states` before deploying the new code.
+- Wire **both** cron endpoints with `Authorization: Bearer $CRON_SECRET`:
+  - `/api/cron/housekeeping` (existing booking cleanup; also enqueues due follow-up reminders)
+  - `/api/cron/communications` (claims and sends pending notifications, applies bounded retries)
+  A schedule of every minute is suitable for the communications worker; `FOR UPDATE SKIP LOCKED`
+  makes concurrent executions safe.
+- Configure the Meta Cloud API webhook URL as `https://<app>/api/webhooks/whatsapp` with the value
+  of `WHATSAPP_VERIFY_TOKEN`. Meta sends `GET` for verification and signed `POST` events; requests
+  without a valid `X-Hub-Signature-256` are rejected.
+- Per-domain credentials are entered by the OWNER in Domain Settings. Each domain needs its own
+  phone number ID and access token with permissions for the approved templates listed in
+  `src/lib/communications.ts` (`lead_alert`, `lead_assigned`, `follow_up_reminder`,
+  `visitor_confirmation`). Meta business verification and template approval are external steps.
+- Provider acceptance (`SENT`) is not proof of delivery; final states arrive through webhooks.
 
 ## Responsibilities
 

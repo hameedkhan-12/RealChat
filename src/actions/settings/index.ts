@@ -10,7 +10,10 @@ import { csvRow } from '@/lib/csv'
 import { EmailSchema, FlowStepUpsertSchema } from '@/lib/validation'
 import { hashToken } from '@/lib/session'
 import { normalizeOrigins } from '@/lib/origins'
-import { DEFAULT_AVAILABILITY_RULES } from '@/lib/slots'
+import { DEFAULT_AVAILABILITY_RULES, emptyWeek, rulesFromWeek } from '@/lib/availability'
+import type { AvailabilityPayload, WeekSchedule } from '@/lib/availability'
+import { ExceptionDatesSchema, SaveAvailabilitySchema } from '@/lib/availability-schema'
+import { HttpError } from '@/lib/errors'
 import crypto from 'crypto'
 
 const generatePublicKey = () => crypto.randomBytes(18).toString('hex')
@@ -46,6 +49,7 @@ export const onIntegrateDomain = async (
         members: { create: { userId: dbUser.id, role: 'OWNER' } },
         chatBot: { create: { welcomeMessage: 'Hi! How can we help you today?' } },
         availabilityRules: { create: DEFAULT_AVAILABILITY_RULES },
+        availabilityConfigured: true,
         flowSteps: {
           create: [
             { position: 1, key: 'buy_or_rent', type: 'CHOICE', prompt: 'Are you looking to buy or rent a property?', options: [{ label: 'Buy', value: 'buy', nextStepKey: 'property_type' }, { label: 'Rent', value: 'rent', nextStepKey: 'property_type' }], required: true, mapsTo: 'NONE', isActive: true },
@@ -404,74 +408,106 @@ export const onRemoveTeamMember = async (domainId: string, memberId: string): Pr
 
 /* ============ AVAILABILITY ============ */
 
-export const onGetAvailability = async (domainId: string): Promise<ActionResult> => {
-  await requireDomainAccess(domainId)
-  try {
-    let rules = await client.availabilityRule.findMany({ where: { domainId }, orderBy: { weekday: 'asc' } })
-    // Domains created before defaults existed start with no rules. Persist the
-    // defaults so the editor and the widget agree on the same schedule.
-    if (rules.length === 0) {
-      await client.availabilityRule.createMany({
-        data: DEFAULT_AVAILABILITY_RULES.map((rule) => ({ domainId, ...rule })),
+async function loadAvailabilityPayload(domainId: string, canEdit: boolean): Promise<AvailabilityPayload> {
+  const domain = await client.domain.findUnique({
+    where: { id: domainId },
+    select: {
+      slotMinutes: true,
+      bufferMinutes: true,
+      minNoticeHours: true,
+      maxDaysAhead: true,
+      timezone: true,
+      availabilityConfigured: true,
+    },
+  })
+  if (!domain) throw new HttpError(404, 'NOT_FOUND')
+  const stored = await client.availabilityRule.findMany({
+    where: { domainId },
+    orderBy: [{ weekday: 'asc' }, { startMinute: 'asc' }],
+    select: { weekday: true, startMinute: true, endMinute: true },
+  })
+  // Mirrors the engine: defaults only until the owner has saved a schedule. Not persisted
+  // here, so merely opening the page never changes what visitors can book.
+  const useDefaults = !domain.availabilityConfigured && stored.length === 0
+  const exceptions = await client.availabilityException.findMany({
+    where: { domainId },
+    orderBy: { date: 'asc' },
+    select: { id: true, date: true, closed: true },
+  })
+  return {
+    rules: useDefaults ? DEFAULT_AVAILABILITY_RULES : stored,
+    exceptions: exceptions.map((e) => ({ id: e.id, date: e.date.toISOString().slice(0, 10), closed: e.closed })),
+    settings: {
+      slotMinutes: domain.slotMinutes,
+      bufferMinutes: domain.bufferMinutes,
+      minNoticeHours: domain.minNoticeHours,
+      maxDaysAhead: domain.maxDaysAhead,
+      timezone: domain.timezone,
+    },
+    configured: domain.availabilityConfigured,
+    canEdit,
+  }
+}
+
+export const onGetAvailability = async (domainId: string): Promise<ActionResult<AvailabilityPayload>> =>
+  action(async () => {
+    const { membership } = await requireDomainAccess(domainId)
+    return loadAvailabilityPayload(domainId, membership.role === 'OWNER')
+  })
+
+/**
+ * Saves weekly hours and booking rules in one transaction, so visitors never see a
+ * half-applied schedule. `input` is validated server-side; the client is not trusted.
+ */
+export const onSaveAvailability = async (domainId: string, input: unknown): Promise<ActionResult<AvailabilityPayload>> =>
+  action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    const parsed = SaveAvailabilitySchema.parse(input)
+    const week: WeekSchedule = emptyWeek()
+    for (const day of parsed.days) week[day.weekday] = day.intervals
+    const rules = rulesFromWeek(week) // sorted + touching intervals merged
+
+    await client.$transaction(async (tx) => {
+      await tx.domain.update({
+        where: { id: domainId },
+        data: { ...parsed.settings, availabilityConfigured: true },
+      })
+      await tx.availabilityRule.deleteMany({ where: { domainId } })
+      if (rules.length > 0) {
+        await tx.availabilityRule.createMany({ data: rules.map((rule) => ({ domainId, ...rule })) })
+      }
+    })
+    return loadAvailabilityPayload(domainId, true)
+  })
+
+/** Blocks whole calendar days (holidays, leave). Idempotent: re-adding a date is a no-op. */
+export const onAddAvailabilityExceptions = async (domainId: string, dates: unknown): Promise<ActionResult<AvailabilityPayload>> =>
+  action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    const unique = [...new Set(ExceptionDatesSchema.parse(dates))]
+    // @db.Date columns hold calendar dates; UTC midnight keeps the day stable in any server timezone.
+    const days = unique.map((d) => new Date(`${d}T00:00:00.000Z`))
+    await client.$transaction(async (tx) => {
+      await tx.availabilityException.createMany({
+        data: days.map((date) => ({ domainId, date, closed: true })),
         skipDuplicates: true,
       })
-      rules = await client.availabilityRule.findMany({ where: { domainId }, orderBy: { weekday: 'asc' } })
-    }
-    const exceptions = await client.availabilityException.findMany({ where: { domainId }, orderBy: { date: 'asc' } })
-    const settings = await client.domain.findUnique({ where: { id: domainId }, select: { slotMinutes: true, bufferMinutes: true, minNoticeHours: true, maxDaysAhead: true, timezone: true } })
-    return { ok: true, data: { rules, exceptions, settings } }
-  } catch (error) {
-    logger.error('onGetAvailability failed', { error: String(error), domainId })
-    return { ok: false, error: 'Failed to load availability', status: 500 }
-  }
-}
+      await tx.availabilityException.updateMany({
+        where: { domainId, date: { in: days } },
+        data: { closed: true },
+      })
+    })
+    return loadAvailabilityPayload(domainId, true)
+  })
 
-export const onSetAvailabilityRule = async (domainId: string, weekday: number, startMinute: number, endMinute: number): Promise<ActionResult> => {
-  await requireDomainAccess(domainId, 'OWNER')
-  try {
-    const existing = await client.availabilityRule.findFirst({ where: { domainId, weekday } })
-    let rule
-    if (existing) {
-      rule = await client.availabilityRule.update({ where: { id: existing.id }, data: { startMinute, endMinute } })
-    } else {
-      rule = await client.availabilityRule.create({ data: { domainId, weekday, startMinute, endMinute } })
-    }
-    return { ok: true, data: { rule } }
-  } catch (error) {
-    logger.error('onSetAvailabilityRule failed', { error: String(error), domainId })
-    return { ok: false, error: 'Failed to save availability rule', status: 500 }
-  }
-}
-
-export const onDeleteAvailabilityRule = async (domainId: string, weekday: number): Promise<ActionResult> => {
-  await requireDomainAccess(domainId, 'OWNER')
-  try {
-    const existing = await client.availabilityRule.findFirst({ where: { domainId, weekday } })
-    if (existing) await client.availabilityRule.delete({ where: { id: existing.id } })
-    return { ok: true, data: { message: 'Rule deleted' } }
-  } catch (error) {
-    logger.error('onDeleteAvailabilityRule failed', { error: String(error), domainId })
-    return { ok: false, error: 'Failed to delete rule', status: 500 }
-  }
-}
-
-export const onSetAvailabilityException = async (domainId: string, date: string, closed: boolean): Promise<ActionResult> => {
-  await requireDomainAccess(domainId, 'OWNER')
-  try {
-    const d = new Date(date)
-    const existing = await client.availabilityException.findFirst({ where: { domainId, date: d } })
-    let exception
-    if (existing) {
-      exception = await client.availabilityException.update({ where: { id: existing.id }, data: { closed } })
-    } else {
-      exception = await client.availabilityException.create({ data: { domainId, date: d, closed } })
-    }
-    return { ok: true, data: { exception } }
-  } catch (error) {
-    logger.error('onSetAvailabilityException failed', { error: String(error), domainId })
-    return { ok: false, error: 'Failed to set exception', status: 500 }
-  }
-}
+export const onRemoveAvailabilityExceptions = async (domainId: string, ids: unknown): Promise<ActionResult<AvailabilityPayload>> =>
+  action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    const list = z.array(z.string().uuid()).min(1).max(120).parse(ids)
+    // Scoped by domainId so an id from another tenant can never be deleted here.
+    await client.availabilityException.deleteMany({ where: { domainId, id: { in: list } } })
+    return loadAvailabilityPayload(domainId, true)
+  })
 
 /* ============ LEADS ============ */
 

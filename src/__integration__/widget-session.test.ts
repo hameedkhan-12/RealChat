@@ -17,6 +17,7 @@ vi.mock('@/lib/prisma', () => ({
     $transaction: vi.fn(async (cb) => cb({
       customer: { create: vi.fn().mockResolvedValue({ id: 'customer-1' }) },
       chatRoom: { create: mockCreate },
+      leadConversionEvent: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     })),
   },
 }))

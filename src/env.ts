@@ -19,6 +19,15 @@ const schema = z.object({
   SMTP_HOST: optional, SMTP_PORT: optional, SMTP_SECURE: optional,
   SMTP_USER: optional, SMTP_PASS: optional, SMTP_FROM: optional,
   CRON_SECRET: optional,
+  // WhatsApp Business Platform (server-only). Enabling WhatsApp requires the
+  // app secret (webhook signatures) and a verify token; per-domain access
+  // tokens are stored encrypted in the database.
+  WHATSAPP_APP_SECRET: optional,
+  WHATSAPP_VERIFY_TOKEN: optional,
+  WHATSAPP_GRAPH_VERSION: z.string().trim().regex(/^v\d+\.\d+$/).default('v21.0'),
+  // Optional dedicated key for encrypted provider credentials. Falls back to a
+  // key derived from WIDGET_SESSION_TOKEN_KEY.
+  COMMUNICATION_SECRET_KEY: optional,
   AI_API_KEY: optional, AI_BASE_URL: optional, AI_MODEL: optional,
   WIDGET_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   // 32-byte key (base64/base64url or hex) used to encrypt the recoverable copy
@@ -69,6 +78,22 @@ export function getEnv(): Env {
   const aiPresent = aiVars.filter(Boolean).length
   if (aiPresent > 0 && aiPresent < 3) {
     throw new Error('AI provider configuration is partial: AI_API_KEY, AI_BASE_URL, and AI_MODEL must all be set together')
+  }
+  // WhatsApp webhook configuration is a pair: signature verification and the
+  // callback verification token must both be present or both absent.
+  const whatsappVars = [env.WHATSAPP_APP_SECRET, env.WHATSAPP_VERIFY_TOKEN]
+  const whatsappPresent = whatsappVars.filter(Boolean).length
+  if (whatsappPresent > 0 && whatsappPresent < 2) {
+    throw new Error('WhatsApp configuration is partial: WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN must be set together')
+  }
+  if (env.COMMUNICATION_SECRET_KEY) {
+    try {
+      parseSessionTokenKey(env.COMMUNICATION_SECRET_KEY)
+    } catch (e) {
+      throw new Error(
+        'Invalid COMMUNICATION_SECRET_KEY: ' + (e instanceof Error ? e.message : String(e)),
+      )
+    }
   }
   cached = env
   return env

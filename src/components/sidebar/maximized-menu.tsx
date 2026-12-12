@@ -1,9 +1,10 @@
 import { SIDE_BAR_MENU } from '@/constants/menu'
-import { LogOut, Menu, MonitorSmartphone } from 'lucide-react'
+import { FiLogOut, FiMenu, FiSmartphone } from 'react-icons/fi'
 import Image from 'next/image'
 import React from 'react'
 import DomainMenu from './domain-menu'
 import MenuItem from './menu-item'
+import { ThemeToggle } from './theme-toggle'
 import { useDomain } from '@/hooks/sidebar/use-domain'
 
 type Props = {
@@ -39,14 +40,14 @@ const MaxMenu = ({ current, domains, onExpand, onSignOut }: Props) => {
           width={0}
           height={0}
         />
-        <Menu
+        <FiMenu
           className="cursor-pointer"
           onClick={onExpand}
         />
       </div>
       <div className="flex flex-col justify-between h-full pt-10">
         <div className="flex flex-col">
-          <p className="text-xs text-gray-500 mb-3">MENU</p>
+          <p className="text-xs text-muted-foreground mb-3">MENU</p>
           {SIDE_BAR_MENU.map((menu, key) => (
             <MenuItem
               size="max"
@@ -59,17 +60,18 @@ const MaxMenu = ({ current, domains, onExpand, onSignOut }: Props) => {
           <DomainMenu domains={domains} />
         </div>
         <div className="flex flex-col">
-          <p className="text-xs text-gray-500 mb-3">OPTIONS</p>
+          <p className="text-xs text-muted-foreground mb-3">OPTIONS</p>
+          <ThemeToggle size="max" />
           <MenuItem
             size="max"
             label="Sign out"
-            icon={<LogOut />}
+            icon={<FiLogOut />}
             onSignOut={onSignOut}
           />
           <MenuItem
             size="max"
             label="Mobile App"
-            icon={<MonitorSmartphone />}
+            icon={<FiSmartphone />}
           />
         </div>
       </div>

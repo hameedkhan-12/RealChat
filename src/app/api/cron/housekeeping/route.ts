@@ -3,7 +3,7 @@ import { handle, HttpError } from '@/lib/http'
 import { client } from '@/lib/prisma'
 import { sendMail } from '@/lib/mail'
 import { getEnv } from '@/env'
-import { processFollowUpReminders } from '@/server/leads'
+import { enqueueDueFollowUpReminders } from '@/server/communications/communication.service'
 
 async function runHousekeeping(req: Request) {
   const auth = req.headers.get('authorization') || ''
@@ -16,13 +16,10 @@ async function runHousekeeping(req: Request) {
   const results: string[] = []
 
   // ---- Follow-up reminders ----
-  // Atomic claim + one reminder per pending follow-up; see server/leads.ts.
-  const reminders = await processFollowUpReminders({ now })
-  results.push(
-    `followUpReminders:${reminders.sent.length}`,
-    `followUpReminderFailures:${reminders.failed.length}`,
-    `followUpReminderSkipped:${reminders.skipped.length}`
-  )
+  // Enqueue database-backed deliveries atomically; the communications worker
+  // claims and sends them with bounded retries. Idempotent by follow-up id.
+  const reminders = await enqueueDueFollowUpReminders({ now })
+  results.push(`followUpRemindersQueued:${reminders}`)
 
   // ---- Booking reminders ----
   const HOUR_MS = 60 * 60 * 1000

@@ -1,0 +1,114 @@
+/**
+ * Client-safe communication primitives shared by the delivery worker, the
+ * settings/dashboard UI and tests. Keep provider credentials and Prisma access
+ * out of this module.
+ */
+
+export type CommunicationChannel = 'EMAIL' | 'WHATSAPP'
+
+export type CommunicationEventType =
+  | 'LEAD_CREATED'
+  | 'LEAD_ASSIGNED'
+  | 'FOLLOW_UP_REMINDER'
+  | 'VISITOR_CONFIRMATION'
+  | 'HANDOFF_REQUESTED'
+
+export type CommunicationDeliveryStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'READ'
+  | 'FAILED'
+
+/** Initial retry backoff. The first failure waits one minute, then backs off. */
+export const COMMUNICATION_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const
+
+/**
+ * Total attempts, including the initial one. After the last attempt a
+ * temporary failure becomes a permanent `FAILED` record.
+ */
+export const MAX_DELIVERY_ATTEMPTS = 1 + COMMUNICATION_RETRY_DELAYS_MS.length
+
+export function retryDelayMs(attempts: number): number {
+  const index = Math.min(Math.max(attempts - 1, 0), COMMUNICATION_RETRY_DELAYS_MS.length - 1)
+  return COMMUNICATION_RETRY_DELAYS_MS[index]
+}
+
+export function isFinalAttempt(attempts: number): boolean {
+  return attempts >= MAX_DELIVERY_ATTEMPTS
+}
+
+/**
+ * Official WhatsApp Cloud API template names. They must be created and approved
+ * in the Meta Business account configured for the domain. Parameters are
+ * positional (`{{1}}`, `{{2}}`, ...).
+ */
+export const WHATSAPP_TEMPLATES = {
+  LEAD_CREATED: { name: 'lead_alert', parameters: 4 },
+  LEAD_ASSIGNED: { name: 'lead_assigned', parameters: 3 },
+  FOLLOW_UP_REMINDER: { name: 'follow_up_reminder', parameters: 3 },
+  VISITOR_CONFIRMATION: { name: 'visitor_confirmation', parameters: 2 },
+} as const
+
+export function whatsappTemplateFor(
+  eventType: CommunicationEventType
+): { name: string; parameters: number } | null {
+  return (WHATSAPP_TEMPLATES as Record<string, { name: string; parameters: number }>)[eventType] ?? null
+}
+
+/**
+ * Normalizes a phone number to the digits-only form used by WhatsApp (`wa_id`).
+ * This is not a full E.164 validator: it rejects obviously invalid values
+ * instead of guessing a country code.
+ */
+export function normalizeWhatsAppId(input: string | null | undefined): string | null {
+  if (!input) return null
+  const digits = input.replace(/[^\d]/g, '')
+  if (digits.length < 7 || digits.length > 15) return null
+  return digits
+}
+
+/** Masks a recipient for display in the dashboard (keeps support possible). */
+export function maskRecipient(recipient: string): string {
+  if (recipient.includes('@')) {
+    const [local, domain] = recipient.split('@')
+    if (!domain) return recipient
+    const visible = local.slice(0, 2)
+    return `${visible}${'*'.repeat(Math.max(local.length - 2, 1))}@${domain}`
+  }
+  if (recipient.length <= 4) return recipient
+  return `${'*'.repeat(recipient.length - 4)}${recipient.slice(-4)}`
+}
+
+/**
+ * Provider errors can contain request URLs or tokens. Store and show only a
+ * short, sanitized version. The full payload is never persisted.
+ */
+export function sanitizeProviderError(error: unknown, maxLength = 300): string {
+  const raw = error instanceof Error ? error.message : String(error ?? 'unknown error')
+  const cleaned = raw
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/access_token=[^&\s]+/gi, 'access_token=[redacted]')
+    .replace(/https?:\/\/[^\s"']+/gi, '[url]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return (cleaned || 'unknown error').slice(0, maxLength)
+}
+
+export const DELIVERY_STATUS_LABELS: Record<CommunicationDeliveryStatus, string> = {
+  PENDING: 'Pending',
+  PROCESSING: 'Processing',
+  SENT: 'Sent',
+  DELIVERED: 'Delivered',
+  READ: 'Read',
+  FAILED: 'Failed',
+}
+
+export const EVENT_TYPE_LABELS: Record<CommunicationEventType, string> = {
+  LEAD_CREATED: 'New lead notification',
+  LEAD_ASSIGNED: 'Lead assignment notification',
+  FOLLOW_UP_REMINDER: 'Follow-up reminder',
+  VISITOR_CONFIRMATION: 'Visitor confirmation',
+  HANDOFF_REQUESTED: 'Human handoff notification',
+}

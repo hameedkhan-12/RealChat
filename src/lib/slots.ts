@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import { DEFAULT_AVAILABILITY_RULES } from '@/lib/availability'
 import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
 import {
@@ -23,14 +24,7 @@ export type AvailabilityRule = {
   endMinute: number
 }
 
-/**
- * Business hours used until a tenant saves their own schedule.
- * Without this, a newly created domain has no rules and the widget can
- * never offer a slot, which looks like a broken booking flow.
- */
-export const DEFAULT_AVAILABILITY_RULES: AvailabilityRule[] = [1, 2, 3, 4, 5].map(
-  (weekday) => ({ weekday, startMinute: 9 * 60, endMinute: 17 * 60 })
-)
+export { DEFAULT_AVAILABILITY_RULES }
 
 export type AvailabilityException = {
   date: Date // YYYY-MM-DD in tenant tz
@@ -43,6 +37,25 @@ export type BookingSlotConfig = {
   minNoticeHours: number
   maxDaysAhead: number
   timezone: string
+}
+
+type RuleReader = Pick<Prisma.TransactionClient, 'domain' | 'availabilityRule'>
+
+/**
+ * Working-hours rules for a domain. Until the owner saves a schedule
+ * (availabilityConfigured = false) the default business hours apply. After that the stored
+ * rules are authoritative, so an empty set genuinely means "no availability".
+ */
+export async function loadAvailabilityRules(db: RuleReader, domainId: string): Promise<AvailabilityRule[]> {
+  // Sequential on purpose: this also runs on an interactive transaction client.
+  const domain = await db.domain.findUnique({ where: { id: domainId }, select: { availabilityConfigured: true } })
+  const stored = await db.availabilityRule.findMany({
+    where: { domainId },
+    select: { weekday: true, startMinute: true, endMinute: true },
+  })
+  const configured = domain?.availabilityConfigured ?? false
+  if (!configured && stored.length === 0) return DEFAULT_AVAILABILITY_RULES
+  return stored
 }
 
 /**
@@ -64,13 +77,7 @@ export async function generateAvailableSlots(
 
   const pad = (n: number) => n.toString().padStart(2, '0')
 
-  // Fetch availability rules. If the tenant has not configured any yet,
-  // fall back to default business hours so booking still works.
-  const storedRules = await client.availabilityRule.findMany({
-    where: { domainId },
-    select: { weekday: true, startMinute: true, endMinute: true },
-  })
-  const rules = storedRules.length > 0 ? storedRules : DEFAULT_AVAILABILITY_RULES
+  const rules = await loadAvailabilityRules(client, domainId)
 
   // Fetch exceptions (closed dates), keyed by calendar date in the tenant's timezone.
   // @db.Date values are calendar dates; read their UTC components directly so a tenant
@@ -302,11 +309,7 @@ export async function validateBookingSlot(
   }
 
   // Working hours: the whole slot must fit inside one rule for its local day.
-  const storedRules = await tx.availabilityRule.findMany({
-    where: { domainId },
-    select: { weekday: true, startMinute: true, endMinute: true },
-  })
-  const rules = storedRules.length > 0 ? storedRules : DEFAULT_AVAILABILITY_RULES
+  const rules = await loadAvailabilityRules(tx, domainId)
 
   const pad = (n: number) => n.toString().padStart(2, '0')
   const localStart = getLocalDateParts(timezone, startsAt)

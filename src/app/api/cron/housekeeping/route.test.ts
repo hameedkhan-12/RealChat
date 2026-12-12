@@ -7,8 +7,12 @@ vi.mock('@/lib/prisma', () => ({
     chatRoom: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
     leadFollowUp: {
       findFirst: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
+    domain: { findUnique: vi.fn().mockResolvedValue({ notificationEmails: [] }) },
+    whatsAppConfig: { findUnique: vi.fn().mockResolvedValue(null) },
+    communicationDelivery: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
   },
 }))
 vi.mock('@/lib/mail', () => ({ sendMail: vi.fn() }))

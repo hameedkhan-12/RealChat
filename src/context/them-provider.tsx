@@ -39,9 +39,7 @@ function notifyThemeChange() {
 
 function subscribeToTheme(callback: () => void) {
   themeListeners.add(callback)
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null) callback()
-  }
+  const onStorage = () => callback()
   window.addEventListener('storage', onStorage)
   return () => {
     themeListeners.delete(callback)

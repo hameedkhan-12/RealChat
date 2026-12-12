@@ -14,6 +14,10 @@ import {
   onGetLeadActivity,
 } from '@/actions/leads'
 import { LEAD_STAGE_LABELS, allowedLeadTransitions } from '@/lib/lead-stages'
+import {
+  LeadCommunications,
+  type DeliveryRow,
+} from '@/components/dashboard/communications/lead-communications'
 
 type FollowUp = {
   id: string
@@ -64,6 +68,10 @@ type Props = {
   role: 'OWNER' | 'AGENT'
   currentUserId: string
   members: Array<{ userId: string; role: string; fullname: string; email: string | null }>
+  communications?: {
+    deliveries: DeliveryRow[]
+    whatsapp: { isActive: boolean } | null
+  }
 }
 
 const ACTIVITY_LABELS: Record<string, string> = {
@@ -96,6 +104,7 @@ export function LeadDetailClient({
   role,
   currentUserId,
   members,
+  communications,
 }: Props) {
   const router = useRouter()
   const [status, setStatus] = useState(lead?.status ?? 'NEW')
@@ -385,6 +394,13 @@ export function LeadDetailClient({
           </p>
         </section>
       </div>
+
+      <LeadCommunications
+        leadId={lead.id}
+        deliveries={communications?.deliveries ?? []}
+        whatsappActive={Boolean(communications?.whatsapp?.isActive)}
+        hasPhone={Boolean(customer.phone)}
+      />
 
       <section className="rounded border p-4">
         <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">Follow-ups</h2>

@@ -21,10 +21,10 @@ const MenuItem = ({ size, path, icon, label, query, current, onSignOut }: Props)
           className={cn(
             'flex items-center gap-2 px-1 py-2 rounded-lg my-1 transition-colors',
             !current
-              ? 'text-gray-500 hover:bg-black/5 dark:hover:bg-white/5'
+              ? 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
               : current == path
-              ? 'bg-white dark:bg-neutral-800 font-bold text-black dark:text-white shadow-sm'
-              : 'text-gray-500 hover:bg-black/5 dark:hover:bg-white/5'
+              ? 'bg-sidebar-primary text-sidebar-primary-foreground font-semibold shadow-sm'
+              : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
           )}
           href={path ? `/${path}${query ?? ''}` : '#'}
         >
@@ -38,10 +38,10 @@ const MenuItem = ({ size, path, icon, label, query, current, onSignOut }: Props)
           className={cn(
             'flex items-center justify-center rounded-lg py-2 my-1 transition-colors',
             !current
-              ? 'text-gray-500 hover:bg-black/5 dark:hover:bg-white/5'
+              ? 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
               : current == path
-              ? 'bg-white dark:bg-neutral-800 font-bold text-black dark:text-white shadow-sm'
-              : 'text-gray-500 hover:bg-black/5 dark:hover:bg-white/5'
+              ? 'bg-sidebar-primary text-sidebar-primary-foreground font-semibold shadow-sm'
+              : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
           )}
           href={path ? `/${path}${query ?? ''}` : '#'}
         >

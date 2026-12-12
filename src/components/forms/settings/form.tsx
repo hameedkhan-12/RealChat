@@ -10,6 +10,7 @@ import BotLivePreview from './bot-preview'
 import dynamic from 'next/dynamic'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/loader'
+import { CommunicationSettings } from './communication-settings'
 
 const WelcomeMessage = dynamic(() => import('./greetings-message').then((m) => m.default), { ssr: false })
 
@@ -26,9 +27,25 @@ type Props = {
     primaryColor?: string | null
     textColor?: string | null
   } | null
+  role?: 'OWNER' | 'AGENT'
+  notifications?: {
+    notificationEmails: string[]
+    whatsappLeadRecipients: string[]
+    notifyNewLeadEmail: boolean
+    notifyNewLeadWhatsApp: boolean
+    notifyLeadAssigned: boolean
+    notifyFollowUpReminders: boolean
+    sendVisitorConfirmation: boolean
+  }
+  whatsapp?: {
+    isActive: boolean
+    phoneNumberId: string
+    businessAccountId: string | null
+    displayPhoneNumber: string | null
+  } | null
 }
 
-const SettingsForm = ({ id, name, chatBot }: Props) => {
+const SettingsForm = ({ id, name, chatBot, role = 'AGENT', notifications, whatsapp }: Props) => {
   const { register, onUpdateSettings, errors, onDeleteDomain, deleting, loading, setValue, watch } = useSettings(id)
   const icon = chatBot?.icon ?? chatBot?.avatarUrl ?? null
   const theme = chatBot?.background ?? chatBot?.primaryColor ?? '#FFFFFF'
@@ -59,6 +76,16 @@ const SettingsForm = ({ id, name, chatBot }: Props) => {
           </div>
         </div>
       </div>
+      {notifications && (
+        <div className="pt-6 border-t">
+          <CommunicationSettings
+            domainId={id}
+            role={role}
+            notifications={notifications}
+            whatsapp={whatsapp ?? null}
+          />
+        </div>
+      )}
       <div className="flex gap-5 justify-end pt-4 border-t">
         <Button onClick={onDeleteDomain} variant="destructive" type="button" className="px-10 h-[50px]"><Loader loading={deleting}>Delete Domain</Loader></Button>
         <Button type="submit" className="w-[120px] h-[50px]"><Loader loading={loading}>Save</Loader></Button>

@@ -126,6 +126,67 @@ enum LeadActivityType {
   FOLLOW_UP_CANCELLED
 }
 
+/** Delivery channel for an outbound notification or conversation. */
+enum CommunicationChannel {
+  EMAIL
+  WHATSAPP
+}
+
+/**
+ * Transactional business notification types. Deliberately a closed set of
+ * events that already exist in the lead/conversation lifecycle.
+ */
+enum CommunicationEventType {
+  LEAD_CREATED
+  LEAD_ASSIGNED
+  FOLLOW_UP_REMINDER
+  VISITOR_CONFIRMATION
+  HANDOFF_REQUESTED
+}
+
+enum CommunicationDeliveryStatus {
+  PENDING
+  PROCESSING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+/** A website widget conversation and a WhatsApp thread are different channels. */
+enum ConversationChannel {
+  WIDGET
+  WHATSAPP
+}
+
+/**
+ * Provider delivery state for a chat message. Widget messages keep this null;
+ * WhatsApp outbound messages use it and are updated by provider webhooks.
+ * `SENT` only means the provider accepted the message, not that it was read.
+ */
+enum MessageDeliveryStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+/**
+ * Append-only analytics event. This is deliberately a small, closed set of
+ * business events derived from the existing lead lifecycle, not a general
+ * event-streaming platform.
+ */
+enum LeadConversionEventType {
+  CONVERSATION_STARTED
+  LEAD_CAPTURED
+  LEAD_QUALIFIED
+  SITE_VISIT_SCHEDULED
+  SITE_VISIT_COMPLETED
+  LEAD_CONVERTED
+  LEAD_LOST
+}
+
 model User {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   fullname  String
@@ -156,10 +217,23 @@ model Domain {
   timezone           String   @default("UTC")
   defaultLocale      String   @default("en")
   notificationEmails String[] @default([])
+  // Transactional notification preferences. Defaults are explicit and keep the
+  // existing behaviour (lead/assignment/reminder email on, visitor confirmation
+  // off). A disabled preference never blocks a business operation.
+  notifyNewLeadEmail      Boolean  @default(true)
+  notifyNewLeadWhatsApp   Boolean  @default(false)
+  notifyLeadAssigned      Boolean  @default(true)
+  notifyFollowUpReminders Boolean  @default(true)
+  sendVisitorConfirmation Boolean  @default(false)
+  // Agent phone numbers (E.164 digits) that receive WhatsApp lead alerts.
+  whatsappLeadRecipients  String[] @default([])
   slotMinutes        Int      @default(30)
   bufferMinutes      Int      @default(0)
   minNoticeHours     Int      @default(2)
   maxDaysAhead       Int      @default(30)
+  // CHANGED: false until an owner saves a schedule. While false, the engine falls
+  // back to default business hours; once true, an empty rule set means "closed".
+  availabilityConfigured Boolean @default(false)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -181,6 +255,10 @@ model Domain {
   leadStageHistory   LeadStageHistory[]
   leadFollowUps      LeadFollowUp[]
   leadActivities     LeadActivity[]
+  leadAttributions   LeadAttribution[]
+  leadConversionEvents LeadConversionEvent[]
+  communicationDeliveries CommunicationDelivery[]
+  whatsAppConfig     WhatsAppConfig?
 
   @@index([publicKey])
 }
@@ -290,6 +368,12 @@ model ChatRoom {
   // validated, active project in the same domain.
   projectId          String?        @db.Uuid
   status             ChatRoomStatus @default(BOT)
+  // Channel identity is explicit. Widget rooms keep the default; a WhatsApp
+  // thread is a separate conversation row for the same customer, never silently
+  // merged with a website conversation.
+  channel            ConversationChannel @default(WIDGET)
+  /** WhatsApp wa_id / phone digits for a WHATSAPP room. Null for widget rooms. */
+  externalThreadId   String?
   currentStepKey     String?
   sessionTokenHash   String?        @unique                        // now UNIQUE
   // AES-256-GCM encrypted copy of the token, used only to return the exact
@@ -301,6 +385,17 @@ model ChatRoom {
   locale             String?
   pageUrl            String?
   utm                Json?
+  // Normalized first-touch capture. `pageUrl`/`utm` above are kept as the raw
+  // browser-provided values for backward compatibility; these columns make the
+  // acquisition context queryable and privacy-bounded (host name, path only).
+  referrer           String?
+  gclid              String?
+  fbclid             String?
+  landingPath        String?
+  // Latest meaningful touch on this same restored session. Set only when the
+  // new visit actually carries acquisition data, so a direct revisit cannot
+  // erase a known campaign. Null means "last touch is still the first touch".
+  lastTouch          Json?
   flowCompletedAt    DateTime?                                      // NEW
   leadNotifiedAt     DateTime?                                      // NEW (send the lead email once)
   handoffRequestedAt DateTime?                                      // NEW
@@ -317,6 +412,8 @@ model ChatRoom {
   responses  CustomerResponses[]
   qualification LeadQualification?
   lead       Lead?
+  leadConversionEvents LeadConversionEvent[]
+  communicationDeliveries CommunicationDelivery[]
 
   @@index([domainId])
   @@index([customerId])
@@ -327,7 +424,13 @@ model ChatRoom {
   @@index([domainId, lastActivityAt(sort: Desc), id(sort: Asc)])
   @@index([assignedToUserId])
   @@index([status, updatedAt])
+  @@index([domainId, landingPath])
+  @@index([domainId, createdAt])
+  @@index([domainId, channel, lastActivityAt])
   @@unique([domainId, idempotencyKey])
+  // One WhatsApp thread per (domain, phone). Widget rooms have a null
+  // externalThreadId, and PostgreSQL allows many nulls in a unique index.
+  @@unique([domainId, channel, externalThreadId])
 }
 
 model ChatMessage {
@@ -339,6 +442,11 @@ model ChatMessage {
   metadata     Json?
   senderUserId String?    @db.Uuid
   idempotencyKey String?
+  // WhatsApp provider state. Null for widget messages. `SENT` is provider
+  // acceptance; delivery/read states arrive later through the webhook.
+  deliveryStatus MessageDeliveryStatus?
+  providerMessageId String?
+  deliveryError String?
   seen         Boolean    @default(false)
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
@@ -348,6 +456,7 @@ model ChatMessage {
 
   @@unique([chatRoomId, idempotencyKey])
   @@index([chatRoomId, createdAt])
+  @@index([providerMessageId])
 }
 
 model Booking {
@@ -388,7 +497,9 @@ model AvailabilityRule {
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 
-  @@unique([domainId, weekday])
+  // CHANGED: a weekday may hold several intervals (e.g. a lunch / prayer break
+  // splits the day). Previously @@unique([domainId, weekday]).
+  @@unique([domainId, weekday, startMinute])
 }
 
 model AvailabilityException {
@@ -477,6 +588,7 @@ model RealEstateProject {
   knowledgeItems KnowledgeItem[]
   chatRooms      ChatRoom[]
   leads          Lead[]
+  conversionEvents LeadConversionEvent[]
 
   @@unique([domainId, slug])
   @@index([domainId])
@@ -542,6 +654,9 @@ model Lead {
   stageHistory LeadStageHistory[]
   followUps    LeadFollowUp[]
   activities   LeadActivity[]
+  attribution  LeadAttribution?
+  conversionEvents LeadConversionEvent[]
+  communicationDeliveries CommunicationDelivery[]
 
   @@index([domainId, status])
   @@index([domainId, assignedToUserId])
@@ -618,6 +733,146 @@ model LeadActivity {
 
   @@index([domainId, leadId, createdAt])
   @@index([domainId, createdAt])
+}
+
+/**
+ * Lead-bound attribution snapshot. The browser-provided acquisition data is
+ * captured once on ChatRoom; this row preserves the first and last touch at the
+ * moment the lead exists and keeps the last touch current for the same session.
+ * Not a second capture path.
+ */
+model LeadAttribution {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId String @db.Uuid
+  leadId   String @unique @db.Uuid
+
+  firstSource      String?
+  firstMedium      String?
+  firstCampaign    String?
+  firstContent     String?
+  firstTerm        String?
+  firstReferrer    String?
+  firstLandingPath String?
+  firstGclid       String?
+  firstFbclid      String?
+  firstTouchAt     DateTime
+
+  lastSource      String?
+  lastMedium      String?
+  lastCampaign    String?
+  lastContent     String?
+  lastTerm        String?
+  lastReferrer    String?
+  lastLandingPath String?
+  lastGclid       String?
+  lastFbclid      String?
+  lastTouchAt     DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([domainId, firstSource])
+  @@index([domainId, lastSource])
+  @@index([domainId, firstCampaign])
+  @@index([domainId, lastCampaign])
+  @@index([domainId, firstLandingPath])
+  @@index([domainId, lastLandingPath])
+}
+
+/**
+ * Append-only conversion event derived from the existing conversation/lead
+ * lifecycle. `dedupeKey` makes each business occurrence idempotent even if a
+ * request is retried or two writers race.
+ */
+model LeadConversionEvent {
+  id          String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId    String                  @db.Uuid
+  leadId      String?                 @db.Uuid
+  roomId      String?                 @db.Uuid
+  projectId   String?                 @db.Uuid
+  eventType   LeadConversionEventType
+  occurredAt  DateTime                @default(now())
+  dedupeKey   String                  @unique
+  createdAt   DateTime                @default(now())
+
+  domain  Domain             @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  lead    Lead?              @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  room    ChatRoom?          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  project RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([domainId, eventType, occurredAt])
+  @@index([domainId, leadId, occurredAt])
+  @@index([domainId, projectId, eventType, occurredAt])
+  @@index([domainId, occurredAt])
+}
+
+/**
+ * Database-backed outbound notification delivery. Business operations create a
+ * row in the same transaction as the event; a separate cron worker claims and
+ * sends it. Provider acceptance (`SENT`) is not proof of final delivery.
+ *
+ * Content is intentionally not stored: `templateKey` + the linked lead/room is
+ * enough to render the message at send time, which avoids retaining extra
+ * personal data.
+ */
+model CommunicationDelivery {
+  id         String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId   String                      @db.Uuid
+  channel    CommunicationChannel
+  eventType  CommunicationEventType
+  recipient  String
+  templateKey String
+  status     CommunicationDeliveryStatus @default(PENDING)
+  providerMessageId String?
+  attempts   Int                         @default(0)
+  nextAttemptAt DateTime?
+  sentAt     DateTime?
+  lastError  String?
+  // Stable key for one real business occurrence, so retried requests and
+  // concurrent writers cannot enqueue the same notification twice.
+  idempotencyKey String                  @unique
+  leadId     String?                     @db.Uuid
+  roomId     String?                     @db.Uuid
+  // Small, non-sensitive references (e.g. followUpId, assignedByUserId) used
+  // to rebuild the template at send time.
+  metadata   Json?
+  createdAt  DateTime                    @default(now())
+  updatedAt  DateTime                    @updatedAt
+
+  domain Domain    @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  lead   Lead?     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  room   ChatRoom? @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([domainId, createdAt])
+  @@index([domainId, leadId, createdAt])
+  @@index([domainId, channel, createdAt])
+  @@index([channel, status, nextAttemptAt])
+}
+
+/**
+ * Domain-scoped WhatsApp Business Platform configuration. Credentials are
+ * server-only: the access token is stored encrypted and never returned by an
+ * action or included in a client bundle.
+ */
+model WhatsAppConfig {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId              String   @unique @db.Uuid
+  phoneNumberId         String   @unique
+  businessAccountId     String?
+  displayPhoneNumber    String?
+  accessTokenCiphertext String
+  isActive              Boolean  @default(false)
+  lastVerifiedAt        DateTime?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@index([domainId])
 }
 
 model DomainInvite {

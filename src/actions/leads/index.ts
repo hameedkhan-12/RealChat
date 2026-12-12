@@ -24,6 +24,7 @@ import {
   createLeadFollowUp,
   ensureLeadForRoomStandalone,
 } from '@/server/leads'
+import { enqueueBusinessNotifications } from '@/server/communications/communication.service'
 
 export type ActionResult<T = unknown> =
   | { ok: true; data: T }
@@ -387,7 +388,7 @@ export const onAssignLead = async (
     return client.$transaction(async (tx) => {
       const lead = await tx.lead.findFirst({
         where: { id: leadId, domainId: access.domainId },
-        select: { id: true, assignedToUserId: true },
+        select: { id: true, assignedToUserId: true, assignedTo: { select: { email: true } } },
       })
       if (!lead) throw new HttpError(404, 'LEAD_NOT_FOUND')
 
@@ -408,7 +409,7 @@ export const onAssignLead = async (
         where: { id: lead.id },
         data: { assignedToUserId: parsed.assignedToUserId },
       })
-      await tx.leadActivity.create({
+      const assignment = await tx.leadActivity.create({
         data: {
           leadId: lead.id,
           domainId: access.domainId,
@@ -419,7 +420,18 @@ export const onAssignLead = async (
             toUserId: parsed.assignedToUserId,
           },
         },
+        select: { id: true },
       })
+      if (parsed.assignedToUserId) {
+        await enqueueBusinessNotifications(tx, {
+          domainId: access.domainId,
+          eventType: 'LEAD_ASSIGNED',
+          leadId: lead.id,
+          occurrenceKey: assignment.id,
+          emailRecipient: lead.assignedTo?.email,
+          metadata: { assignedByUserId: access.user.id },
+        })
+      }
       return { lead: updated, changed: true }
     })
   })

@@ -28,7 +28,23 @@ const DomainSettingsPage = async ({ params }: { params: Promise<{ domain: string
     <>
       <InfoBar />
       <div className="overflow-y-auto w-full chat-window flex-1 h-0">
-        <SettingsForm id={d.id} name={d.name} plan={'STANDARD'} chatBot={d.chatBot} />
+        <SettingsForm
+          id={d.id}
+          name={d.name}
+          plan={'STANDARD'}
+          chatBot={d.chatBot}
+          role={d.role}
+          notifications={{
+            notificationEmails: d.notificationEmails ?? [],
+            whatsappLeadRecipients: d.whatsappLeadRecipients ?? [],
+            notifyNewLeadEmail: d.notifyNewLeadEmail,
+            notifyNewLeadWhatsApp: d.notifyNewLeadWhatsApp,
+            notifyLeadAssigned: d.notifyLeadAssigned,
+            notifyFollowUpReminders: d.notifyFollowUpReminders,
+            sendVisitorConfirmation: d.sendVisitorConfirmation,
+          }}
+          whatsapp={d.whatsapp}
+        />
       </div>
     </>
   )

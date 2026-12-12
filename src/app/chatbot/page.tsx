@@ -19,6 +19,9 @@ export default async function ChatbotPage({ searchParams }: { searchParams: SP }
       publicKey={one('key')}
       pageUrl={one('page')?.slice(0, 500)}
       utm={utm}
+      referrer={one('referrer')?.slice(0, 500)}
+      gclid={one('gclid')?.slice(0, 200)}
+      fbclid={one('fbclid')?.slice(0, 200)}
       lang={lang === 'ar' || lang === 'en' ? lang : undefined}
     />
   )

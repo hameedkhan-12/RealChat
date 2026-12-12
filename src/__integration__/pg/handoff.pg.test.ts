@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { currentUser } from '@clerk/nextjs/server'
 import { client } from '@/lib/prisma'
 import { hashToken } from '@/lib/session'
-import { sendMail } from '@/lib/mail'
 import { POST as handoff } from '@/app/api/widget/handoff/route'
 import { POST as takeover } from '@/app/api/agent/takeover/route'
 import { uid, seedDomain, seedUser, seedDomainMember, seedCustomer, seedRoom, cleanup, getRoom } from './seed'
@@ -151,13 +150,18 @@ describe('widget handoff (real PostgreSQL)', () => {
     const { room, token } = await seedBotRoom(domain.id)
     await client.customer.update({ where: { id: room.customerId }, data: { email: 'visitor@example.com' } })
 
-    vi.mocked(sendMail).mockClear()
     const res1 = await handoff(makeReq(token))
     expect(res1.status).toBe(200)
     const res2 = await handoff(makeReq(token))
     expect(res2.status).toBe(200)
 
-    expect(vi.mocked(sendMail)).toHaveBeenCalledTimes(1)
+    // The tenant is notified once through a database-backed delivery record;
+    // the provider is contacted later by the communications worker.
+    const deliveries = await client.communicationDelivery.findMany({
+      where: { domainId: domain.id, eventType: 'HANDOFF_REQUESTED' },
+    })
+    expect(deliveries).toHaveLength(1)
+    expect(deliveries[0].recipient).toBe('owner@example.com')
     const fresh = await getRoom(room.id)
     expect(fresh?.handoffRequestedAt).toBeTruthy()
   })

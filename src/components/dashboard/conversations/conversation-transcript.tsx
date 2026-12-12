@@ -9,6 +9,9 @@ type Message = {
   createdAt: Date
   seen: boolean
   senderUserId: string | null
+  deliveryStatus?: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | null
+  deliveryError?: string | null
+  providerMessageId?: string | null
 }
 
 type Props = {
@@ -26,6 +29,15 @@ const SENDER_VARIANTS: Record<string, string> = {
   VISITOR: 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-200',
   BOT: 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-200',
   AGENT: 'bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-200',
+}
+
+/** Provider acceptance is not delivery; show exactly what is known. */
+const DELIVERY_LABELS: Record<string, string> = {
+  QUEUED: 'Pending',
+  SENT: 'Sent',
+  DELIVERED: 'Delivered',
+  READ: 'Read',
+  FAILED: 'Failed',
 }
 
 export function ConversationTranscript({ messages, assignedAgentId }: Props) {
@@ -84,6 +96,15 @@ export function ConversationTranscript({ messages, assignedAgentId }: Props) {
               } text-muted-foreground`}
             >
               {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              {m.deliveryStatus && (
+                <span
+                  className={m.deliveryStatus === 'FAILED' ? 'text-destructive' : ''}
+                  title={m.deliveryError ?? undefined}
+                >
+                  {' · '}
+                  {DELIVERY_LABELS[m.deliveryStatus] ?? m.deliveryStatus}
+                </span>
+              )}
             </span>
           </div>
         )

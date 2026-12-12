@@ -17,6 +17,14 @@
     var v = q.get(k);
     if (v) params.set(k, v.slice(0, 100));
   });
+  var gclid = q.get('gclid');
+  if (gclid && /^[A-Za-z0-9_.~-]{1,200}$/.test(gclid)) params.set('gclid', gclid);
+  var fbclid = q.get('fbclid');
+  if (fbclid && /^[A-Za-z0-9_.~-]{1,200}$/.test(fbclid)) params.set('fbclid', fbclid);
+  // Webviews can report non-http referrers; only forward a real http(s) URL.
+  if (document.referrer && /^https?:\/\//i.test(document.referrer)) {
+    params.set('referrer', document.referrer.slice(0, 500));
+  }
   var lang = script.getAttribute('data-lang');
   if (lang === 'en' || lang === 'ar') params.set('lang', lang);
 

@@ -174,4 +174,5 @@ MIT
 - [ ] Tenant `allowedOrigins` configured for each embed domain
 - [ ] Turnstile secret + site key configured (or widget accepts visitors without bot check in non-production)
 - [ ] SMTP configured (Resend SMTP recommended) and `SMTP_FROM` domain verified
-- [ ] CRON_SECRET set and `/api/cron/housekeeping` wired to a cron trigger
+- [ ] CRON_SECRET set and `/api/cron/housekeeping` and `/api/cron/communications` wired to cron triggers
+- [ ] WhatsApp app secret + verify token configured as a pair (only when using WhatsApp)

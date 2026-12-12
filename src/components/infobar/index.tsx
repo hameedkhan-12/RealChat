@@ -1,35 +1,16 @@
 import React from 'react'
+import { UserButton } from '@clerk/nextjs'
 import BreadCrumb from './bread-crumb'
-import { Card } from '../ui/card'
-import { Headphones, Star, Trash } from 'lucide-react'
-import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar'
 
-type Props = {}
-
-const InfoBar = (props: Props) => {
+/**
+ * Page header bar. The right side is the signed-in user's account menu (profile, sign out).
+ * It used to render a placeholder avatar loaded from github.com and two inert icons.
+ */
+const InfoBar = () => {
   return (
-    <div className="flex w-full justify-between items-center py-1 mb-8 ">
+    <div className="mb-6 flex w-full items-center justify-between py-1 pr-4">
       <BreadCrumb />
-      <div className="flex gap-3 items-center">
-        <div>
-          <Card className="rounded-xl flex gap-3 py-3 px-4 text-ghost">
-            <Trash />
-            <Star></Star>
-          </Card>
-        </div>
-        <Avatar>
-          <AvatarFallback className="bg-orange text-white">
-            <Headphones />
-          </AvatarFallback>
-        </Avatar>
-        <Avatar>
-          <AvatarImage
-            src="https://github.com/shadcn.png"
-            alt="@shadcn"
-          />
-          <AvatarFallback>CN</AvatarFallback>
-        </Avatar>
-      </div>
+      <UserButton />
     </div>
   )
 }

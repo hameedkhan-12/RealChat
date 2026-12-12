@@ -21,19 +21,75 @@ const PageUrlSchema = z
   .url()
   .refine((v) => /^https?:\/\//i.test(v), 'INVALID_PAGE_URL')
 
-const UtmKeySchema = z.string().regex(/^utm_[a-z0-9_]{1,30}$/i, 'INVALID_UTM_KEY')
+/** Referrer is accepted as a full http(s) URL; only its host is persisted. */
+const ReferrerUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .url()
+  .refine((v) => /^https?:\/\//i.test(v), 'INVALID_REFERRER')
+
+/** Advertising click IDs are opaque tokens; never treat them as identity. */
+const ClickIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9_.~-]+$/, 'INVALID_CLICK_ID')
+
+const UTM_KEYS = [
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'utm_id',
+] as const
+const UtmKeySchema = z.enum(UTM_KEYS)
 const UtmSchema = z
-  .record(UtmKeySchema, z.string().max(100))
-  .refine((o) => Object.keys(o).length <= 10, 'TOO_MANY_KEYS')
+  .record(UtmKeySchema, z.string().trim().max(150))
+  .refine((o) => Object.keys(o).length <= UTM_KEYS.length, 'TOO_MANY_KEYS')
+
+export const AttributionTouchSchema = z.object({
+  pageUrl: PageUrlSchema.optional(),
+  utm: UtmSchema.optional(),
+  referrer: ReferrerUrlSchema.optional(),
+  gclid: ClickIdSchema.optional(),
+  fbclid: ClickIdSchema.optional(),
+})
+export type AttributionTouchInput = z.infer<typeof AttributionTouchSchema>
 
 export const SessionBody = z.object({
   key: PublicKeySchema,
   turnstileToken: z.string().trim().max(2048).optional(),
   pageUrl: PageUrlSchema.optional(),
   utm: UtmSchema.optional(),
+  referrer: ReferrerUrlSchema.optional(),
+  gclid: ClickIdSchema.optional(),
+  fbclid: ClickIdSchema.optional(),
   locale: LocaleSchema.optional(),
   idempotencyKey: z.string().uuid().optional(),
 })
+
+/** Attribution updates from an already-authenticated widget session. */
+export const WidgetTouchBody = AttributionTouchSchema
+
+export const AnalyticsPresetSchema = z.enum([
+  'today',
+  'last7',
+  'last30',
+  'month',
+  'custom',
+])
+export const AttributionTouchKindSchema = z.enum(['first', 'last'])
+export const AnalyticsFilterSchema = z.object({
+  preset: AnalyticsPresetSchema.default('last30'),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  touch: AttributionTouchKindSchema.default('last'),
+  campaign: z.string().trim().max(150).optional(),
+})
+export type AnalyticsFilter = z.infer<typeof AnalyticsFilterSchema>
 
 export const MessageBody = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('CONSENT'), accepted: z.boolean() }),

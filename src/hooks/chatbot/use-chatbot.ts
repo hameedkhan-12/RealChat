@@ -16,6 +16,9 @@ type UseChatBotOptions = {
   publicKey?: string
   pageUrl?: string
   utm?: Record<string, string>
+  referrer?: string
+  gclid?: string
+  fbclid?: string
   locale?: 'en' | 'ar'
 }
 
@@ -141,6 +144,9 @@ export const useChatBot = ({
   publicKey,
   pageUrl,
   utm,
+  referrer,
+  gclid,
+  fbclid,
   locale: requestedLocale,
 }: UseChatBotOptions = {}): UseChatBotReturn => {
   const [currentBot, setCurrentBot] = useState<Brand>()
@@ -276,6 +282,26 @@ export const useChatBot = ({
                 window.localStorage.setItem(roomKey, data.chatRoomId)
                 window.localStorage.removeItem(idempotencyStorageKey)
               }
+
+              // Record this visit as a possible last touch. A direct revisit with
+              // no acquisition data is ignored server-side, so a known campaign
+              // is never erased.
+              const touchBody: Record<string, unknown> = {}
+              if (pageUrl) touchBody.pageUrl = pageUrl
+              if (utmJson) touchBody.utm = JSON.parse(utmJson)
+              if (referrer) touchBody.referrer = referrer
+              if (gclid) touchBody.gclid = gclid
+              if (fbclid) touchBody.fbclid = fbclid
+              if (Object.keys(touchBody).length > 0) {
+                void fetch('/api/widget/touch', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${storedToken}`,
+                  },
+                  body: JSON.stringify(touchBody),
+                }).catch(() => undefined)
+              }
             } else {
               // Malformed restore payload: clear and create a new session.
               if (typeof window !== 'undefined') {
@@ -339,6 +365,9 @@ export const useChatBot = ({
         if (token) body.turnstileToken = token
         if (pageUrl) body.pageUrl = pageUrl
         if (utmJson) body.utm = JSON.parse(utmJson)
+        if (referrer) body.referrer = referrer
+        if (gclid) body.gclid = gclid
+        if (fbclid) body.fbclid = fbclid
         if (requestedLocale) body.locale = requestedLocale
         if (idempotencyKey) body.idempotencyKey = idempotencyKey
 
@@ -380,7 +409,7 @@ export const useChatBot = ({
         initLockRef.current = false
       }
     },
-    [publicKey, config, pageUrl, utmJson, requestedLocale]
+    [publicKey, config, pageUrl, utmJson, referrer, gclid, fbclid, requestedLocale]
   )
 
   // The only automatic entry point into the orchestrator. Deferring the call

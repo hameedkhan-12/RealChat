@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server'
 import { handle, assertSameOrigin, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireWidgetSession } from '@/lib/widget-auth'
-import { sendMail } from '@/lib/mail'
+import { client } from '@/lib/prisma'
 import { requestHandoff } from '@/server/conversation-ownership'
+import { enqueueBusinessNotifications } from '@/server/communications/communication.service'
+import { logger } from '@/lib/logger'
 
 export const POST = handle(async (req: Request): Promise<NextResponse> => {
   assertSameOrigin(req)
@@ -18,18 +20,23 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   // human never assigns a human owner.
   const result = await requestHandoff(room.id, room.domainId)
 
-  // Notify the tenant only on the transition that actually created the request.
-  // Repeated requests must not duplicate notifications.
-  const emails = room.domain?.notificationEmails ?? []
-  if (result.transitioned && emails.length && room.customer) {
+  // A record is created only on the transition that actually created the
+  // request; repeated requests cannot duplicate the notification. Delivery is
+  // handled by the communications worker, never inline in this request.
+  if (result.transitioned && room.customer) {
     try {
-      await sendMail({
-        to: emails,
-        subject: 'New chat handoff request',
-        text: `A visitor requested to talk to a person. Customer: ${room.customer.email ?? room.customer.name ?? 'unknown'}. Chat room: ${room.id}`,
+      await enqueueBusinessNotifications(client, {
+        domainId: room.domainId,
+        eventType: 'HANDOFF_REQUESTED',
+        roomId: room.id,
+        occurrenceKey: room.id,
       })
-    } catch {
-      // email failure should not break the flow
+    } catch (error) {
+      // A notification failure must not fail a completed handoff.
+      logger.warn('handoff notification enqueue failed', {
+        roomId: room.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 

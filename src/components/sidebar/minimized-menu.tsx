@@ -1,9 +1,10 @@
 import { SIDE_BAR_MENU } from '@/constants/menu'
 import React from 'react'
-import { LogOut, MonitorSmartphone } from 'lucide-react'
+import { FiLogOut, FiSmartphone } from 'react-icons/fi'
 import { MenuLogo } from '@/icons/menu-logo'
 import MenuItem from './menu-item'
 import DomainMenu from './domain-menu'
+import { ThemeToggle } from './theme-toggle'
 import { useDomain } from '@/hooks/sidebar/use-domain'
 
 type MinMenuProps = {
@@ -51,16 +52,17 @@ export const MinMenu = ({
           />
         </div>
         <div className="flex flex-col">
+          <ThemeToggle size="min" />
           <MenuItem
             size="min"
             label="Sign out"
-            icon={<LogOut />}
+            icon={<FiLogOut />}
             onSignOut={onSignOut}
           />
           <MenuItem
             size="min"
             label="Mobile App"
-            icon={<MonitorSmartphone />}
+            icon={<FiSmartphone />}
           />
         </div>
       </div>

@@ -53,6 +53,37 @@ describe('generateAvailableSlots', () => {
     expect(slots[0].startLocal).toBe('09:00 AM')
   })
 
+  it('offers no slots once an owner has saved an empty (closed) schedule', async () => {
+    vi.mocked(client.domain.findUnique).mockResolvedValue({ availabilityConfigured: true } as any)
+    vi.mocked(client.availabilityRule.findMany).mockResolvedValue([])
+    vi.mocked(client.availabilityException.findMany).mockResolvedValue([])
+    vi.mocked(client.booking.findMany).mockResolvedValue([])
+
+    const wednesday = nextWednesday()
+    const from = new Date(wednesday.getTime())
+    const to = new Date(wednesday.getTime() + 24 * 60 * 60 * 1000)
+
+    const slots = await generateAvailableSlots('domain-1', baseConfig, from, to)
+    expect(slots).toHaveLength(0)
+    vi.mocked(client.domain.findUnique).mockReset()
+  })
+
+  it('generates slots from every interval of a split day', async () => {
+    vi.mocked(client.availabilityRule.findMany).mockResolvedValue([
+      { id: 'r1', domainId: 'domain-1', weekday: 3, startMinute: 540, endMinute: 600 }, // 9-10
+      { id: 'r2', domainId: 'domain-1', weekday: 3, startMinute: 840, endMinute: 900 }, // 2-3 PM
+    ] as any)
+    vi.mocked(client.availabilityException.findMany).mockResolvedValue([])
+    vi.mocked(client.booking.findMany).mockResolvedValue([])
+
+    const wednesday = nextWednesday()
+    const from = new Date(wednesday.getTime())
+    const to = new Date(wednesday.getTime() + 24 * 60 * 60 * 1000)
+
+    const slots = await generateAvailableSlots('domain-1', { ...baseConfig, slotMinutes: 30 }, from, to)
+    expect(slots.map((s) => s.startLocal)).toEqual(['09:00 AM', '09:30 AM', '02:00 PM', '02:30 PM'])
+  })
+
   it('respects minNoticeHours', async () => {
     vi.mocked(client.availabilityRule.findMany).mockResolvedValue([
       { id: 'r1', domainId: 'domain-1', weekday: 3, startMinute: 0, endMinute: 1440 },

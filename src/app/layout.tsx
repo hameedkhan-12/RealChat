@@ -22,7 +22,20 @@ export default function RootLayout({
 }>) {
   return (
     <ClerkProvider>
-      <html lang="en" suppressHydrationWarning>
+      <html
+        lang="en"
+        className="dark"
+        suppressHydrationWarning
+      >
+        <head>
+          {/* Apply the persisted theme before first paint so a light-mode
+              user does not see the default dark shell flash. */}
+          <script
+            dangerouslySetInnerHTML={{
+              __html: `(function(){try{var t=localStorage.getItem('theme');if(t==='system'){t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}if(t!=='light'&&t!=='dark'){t='dark';}var r=document.documentElement;r.classList.remove('light','dark');r.classList.add(t);}catch(e){}})();`,
+            }}
+          />
+        </head>
         <body className="font-sans antialiased" suppressHydrationWarning>
           <ThemeProvider attribute="class" defaultTheme="dark" disableTransitionOnChange>
             {children}

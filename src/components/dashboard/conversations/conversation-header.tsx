@@ -20,6 +20,7 @@ type Props = {
       id: string
       fullname: string | null
     } | null
+    channel?: 'WIDGET' | 'WHATSAPP'
   }
 }
 
@@ -66,6 +67,9 @@ export function ConversationHeader({ conversation }: Props) {
         <Badge variant="secondary" className={STATUS_VARIANTS[conversation.status] || 'bg-muted'}>
           {STATUS_LABELS[conversation.status] || conversation.status}
         </Badge>
+        {conversation.channel === 'WHATSAPP' && (
+          <Badge variant="outline" className="shrink-0">WhatsApp</Badge>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">

@@ -5,6 +5,7 @@ import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireDomainAccess } from '@/lib/auth'
 import { z } from 'zod'
 import { createAgentMessage, publishMessageCreated } from '@/server/conversation-ownership'
+import { sendAgentWhatsAppReply } from '@/server/communications/whatsapp/whatsapp.service'
 
 const AgentMessageBody = z.object({
   domainId: z.string().uuid(),
@@ -40,6 +41,21 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   // Only after the transaction has committed. Publishes to the room channel
   // (open transcript) and the domain channel (inbox).
   await publishMessageCreated(input.chatRoomId, message.id, input.domainId)
+
+  if (message.channel === 'WHATSAPP') {
+    const sent = await sendAgentWhatsAppReply({
+      domainId: input.domainId,
+      roomId: input.chatRoomId,
+      messageId: message.id,
+      content: input.content,
+    })
+    if (!sent.accepted) {
+      return NextResponse.json(
+        { ok: true, message, whatsapp: { accepted: false, error: sent.error } },
+        { status: 200 }
+      )
+    }
+  }
 
   return NextResponse.json({ ok: true, message })
 })

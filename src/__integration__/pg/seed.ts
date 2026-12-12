@@ -4,7 +4,7 @@ import { hashToken } from '@/lib/session'
 export type SeedUser = { id: string; clerkId: string; fullname: string; email?: string | null }
 export type SeedDomain = { id: string; name: string; publicKey: string }
 export type SeedMember = { id: string; domainId: string; userId: string; role: 'OWNER' | 'AGENT' }
-export type SeedCustomer = { id: string; domainId: string; email?: string; name?: string }
+export type SeedCustomer = { id: string; domainId: string; email?: string; name?: string; phone?: string }
 export type SeedRoom = {
   id: string
   domainId: string
@@ -55,14 +55,14 @@ export async function seedDomainMember(
   return { id: member.id, domainId: member.domainId, userId: member.userId, role: member.role }
 }
 
-export async function seedCustomer(input?: { id?: string; domainId: string; email?: string; name?: string }): Promise<SeedCustomer> {
+export async function seedCustomer(input?: { id?: string; domainId: string; email?: string; name?: string; phone?: string }): Promise<SeedCustomer> {
   if (!input?.domainId) throw new Error('seedCustomer requires domainId')
   const id = input?.id ?? uid()
   const customer = await client.customer.create({
-    data: { id, domainId: input.domainId, email: input?.email, name: input?.name },
+    data: { id, domainId: input.domainId, email: input?.email, name: input?.name, phone: input?.phone },
   })
   created.push({ model: 'customer', where: { id } })
-  return { id: customer.id, domainId: customer.domainId, email: customer.email ?? undefined, name: customer.name ?? undefined }
+  return { id: customer.id, domainId: customer.domainId, email: customer.email ?? undefined, name: customer.name ?? undefined, phone: customer.phone ?? undefined }
 }
 
 export async function seedRoom(input: SeedRoom): Promise<SeedRoom> {

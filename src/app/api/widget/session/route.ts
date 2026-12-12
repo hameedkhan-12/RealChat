@@ -8,6 +8,12 @@ import { createSessionToken } from '@/lib/session'
 import { decryptWidgetSessionToken, encryptWidgetSessionToken } from '@/lib/session-token'
 import { getTurnstileConfig, verifyTurnstile } from '@/lib/widget-auth'
 import { SessionBody } from '@/lib/validation'
+import { buildTouch, hasAcquisitionData } from '@/lib/attribution'
+import { logger } from '@/lib/logger'
+import {
+  recordAttributionTouch,
+  recordConversationStarted,
+} from '@/server/attribution'
 
 const TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const
 
@@ -95,12 +101,45 @@ export const POST = handle(async (req: Request) => {
   if (turnstile.misconfigured) throw new HttpError(500, 'TURNSTILE_MISCONFIGURED')
   if (turnstile.enabled && !(await verifyTurnstile(input.turnstileToken, ip))) throw new HttpError(403, 'BOT_CHECK_FAILED')
 
+  // Reuse the existing attribution capture (page URL + UTM) and normalize it
+  // once, server-side. Referrer/click IDs are optional additional metadata.
+  const startedAt = new Date()
+  const touch = buildTouch({
+    pageUrl: input.pageUrl,
+    utm: input.utm,
+    referrer: input.referrer,
+    gclid: input.gclid,
+    fbclid: input.fbclid,
+    at: startedAt,
+  })
+
   // Idempotency: a client that lost the response after the transaction committed
   // can retry with the same key and receive the exact same token/room instead of
   // creating a duplicate customer + room or invalidating an in-flight token.
   if (input.idempotencyKey) {
     const existing = await resolveIdempotentSession(domain.id, input.idempotencyKey)
-    if (existing) return sessionResponse(existing)
+    if (existing) {
+      // A repeated initialization may carry a newer campaign (for example the
+      // page was reloaded with different UTM parameters). Keep the room's
+      // first touch immutable and only advance the last touch when the retry
+      // actually contains acquisition data.
+      if (hasAcquisitionData(touch)) {
+        // A retry must never fail because the analytics write did; the session
+        // token/room is the business-critical response.
+        try {
+          await recordAttributionTouch({
+            domainId: domain.id,
+            roomId: existing.chatRoomId,
+            touch,
+          })
+        } catch (error) {
+          logger.warn('attribution touch failed during session retry', {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+      return sessionResponse(existing)
+    }
   }
 
   const { token, hash } = createSessionToken()
@@ -127,9 +166,18 @@ export const POST = handle(async (req: Request) => {
           idempotencyKey: input.idempotencyKey ?? null,
           pageUrl: input.pageUrl ?? null,
           utm: input.utm ?? undefined,
+          referrer: touch.referrer,
+          gclid: touch.gclid,
+          fbclid: touch.fbclid,
+          landingPath: touch.landingPath,
           locale: input.locale ?? null,
         },
         select: { id: true },
+      })
+      await recordConversationStarted(tx, {
+        domainId: domain.id,
+        roomId,
+        occurredAt: startedAt,
       })
     }, TX_OPTIONS)
   } catch (e: any) {

@@ -13,9 +13,9 @@ vi.mock('@/lib/prisma', () => {
     flowStep: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     helpDesk: { findMany: vi.fn(), create: vi.fn() },
     filterQuestions: { findMany: vi.fn(), create: vi.fn() },
-    availabilityRule: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), createMany: vi.fn(), update: vi.fn(), delete: vi.fn() },
-    availabilityException: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
-    $transaction: vi.fn(async (cb) => cb({})),
+    availabilityRule: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), createMany: vi.fn(), update: vi.fn(), delete: vi.fn(), deleteMany: vi.fn() },
+    availabilityException: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), createMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn(), deleteMany: vi.fn() },
+    $transaction: vi.fn(async (cb) => cb(mockClient)),
   }
   return { client: mockClient }
 })
@@ -30,9 +30,10 @@ import { currentUser } from '@clerk/nextjs/server'
 import {
   onChatBotImageUpdate,
   onCreateFilterQuestions,
-  onDeleteAvailabilityRule,
-  onSetAvailabilityException,
-  onSetAvailabilityRule,
+  onAddAvailabilityExceptions,
+  onGetAvailability,
+  onRemoveAvailabilityExceptions,
+  onSaveAvailability,
 } from '@/actions/settings'
 import { onGetDomainChatRooms } from '@/actions/conversation'
 import { onBookNewAppointment } from '@/actions/appointment'
@@ -60,64 +61,125 @@ function setMemberships(roles: Record<string, 'OWNER' | 'AGENT'>) {
   })
 }
 
+const VALID_SAVE = {
+  settings: { slotMinutes: 30, bufferMinutes: 0, minNoticeHours: 2, maxDaysAhead: 30, timezone: 'Asia/Karachi' },
+  days: [
+    { weekday: 1, intervals: [{ startMinute: 540, endMinute: 1020 }] },
+    // Friday split around a prayer break
+    { weekday: 5, intervals: [{ startMinute: 540, endMinute: 750 }, { startMinute: 870, endMinute: 1080 }] },
+  ],
+}
+
 describe('availability authorization', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     signIn()
-    ;(client.availabilityRule.findFirst as any).mockResolvedValue(null)
-    ;(client.availabilityRule.create as any).mockResolvedValue({ id: 'rule-1' })
-    ;(client.availabilityException.findFirst as any).mockResolvedValue(null)
-    ;(client.availabilityException.create as any).mockResolvedValue({ id: 'exc-1' })
+    ;(client.domain.findUnique as any).mockResolvedValue({
+      slotMinutes: 30,
+      bufferMinutes: 0,
+      minNoticeHours: 2,
+      maxDaysAhead: 30,
+      timezone: 'Asia/Karachi',
+      availabilityConfigured: true,
+    })
+    ;(client.availabilityRule.findMany as any).mockResolvedValue([])
+    ;(client.availabilityException.findMany as any).mockResolvedValue([])
   })
 
   describe('OWNER', () => {
     beforeEach(() => setMemberships({ [DOMAIN_A]: 'OWNER' }))
 
-    it('can create an availability rule', async () => {
-      const res = await onSetAvailabilityRule(DOMAIN_A, 1, 540, 1020)
+    it('saves hours and booking rules atomically, replacing the old rules', async () => {
+      const res = await onSaveAvailability(DOMAIN_A, VALID_SAVE)
       expect(res.ok).toBe(true)
-      expect(client.availabilityRule.create).toHaveBeenCalledWith(
-        expect.objectContaining({ data: expect.objectContaining({ domainId: DOMAIN_A, weekday: 1 }) })
-      )
+      expect(client.$transaction).toHaveBeenCalledTimes(1)
+      expect(client.domain.update).toHaveBeenCalledWith({
+        where: { id: DOMAIN_A },
+        data: expect.objectContaining({ slotMinutes: 30, timezone: 'Asia/Karachi', availabilityConfigured: true }),
+      })
+      expect(client.availabilityRule.deleteMany).toHaveBeenCalledWith({ where: { domainId: DOMAIN_A } })
+      expect(client.availabilityRule.createMany).toHaveBeenCalledWith({
+        data: [
+          { domainId: DOMAIN_A, weekday: 1, startMinute: 540, endMinute: 1020 },
+          { domainId: DOMAIN_A, weekday: 5, startMinute: 540, endMinute: 750 },
+          { domainId: DOMAIN_A, weekday: 5, startMinute: 870, endMinute: 1080 },
+        ],
+      })
     })
 
-    it('can delete an availability rule', async () => {
-      ;(client.availabilityRule.findFirst as any).mockResolvedValue({ id: 'rule-1', domainId: DOMAIN_A, weekday: 1 })
-      const res = await onDeleteAvailabilityRule(DOMAIN_A, 1)
+    it('can save an all-closed week (no rules are created)', async () => {
+      const res = await onSaveAvailability(DOMAIN_A, { settings: VALID_SAVE.settings, days: [] })
       expect(res.ok).toBe(true)
-      expect(client.availabilityRule.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ domainId: DOMAIN_A, weekday: 1 }) })
-      )
-      expect(client.availabilityRule.delete).toHaveBeenCalledWith({ where: { id: 'rule-1' } })
+      expect(client.availabilityRule.deleteMany).toHaveBeenCalled()
+      expect(client.availabilityRule.createMany).not.toHaveBeenCalled()
     })
 
-    it('can set an availability exception', async () => {
-      const res = await onSetAvailabilityException(DOMAIN_A, '2026-12-24', true)
+    it('rejects invalid input without touching the database', async () => {
+      const overlap = {
+        ...VALID_SAVE,
+        days: [{ weekday: 1, intervals: [{ startMinute: 540, endMinute: 780 }, { startMinute: 720, endMinute: 900 }] }],
+      }
+      const res = await onSaveAvailability(DOMAIN_A, overlap)
+      expect(res).toMatchObject({ ok: false, error: 'VALIDATION' })
+      expect(client.$transaction).not.toHaveBeenCalled()
+    })
+
+    it('blocks dates idempotently', async () => {
+      const res = await onAddAvailabilityExceptions(DOMAIN_A, ['2026-12-24', '2026-12-24', '2026-12-25'])
       expect(res.ok).toBe(true)
-      expect(client.availabilityException.create).toHaveBeenCalledWith(
-        expect.objectContaining({ data: expect.objectContaining({ domainId: DOMAIN_A, closed: true }) })
-      )
+      const call = (client.availabilityException.createMany as any).mock.calls[0][0]
+      expect(call.skipDuplicates).toBe(true)
+      expect(call.data).toHaveLength(2)
+      expect(call.data.every((row: any) => row.domainId === DOMAIN_A && row.closed === true)).toBe(true)
+    })
+
+    it('rejects malformed dates', async () => {
+      const res = await onAddAvailabilityExceptions(DOMAIN_A, ['2026-02-30'])
+      expect(res).toMatchObject({ ok: false, error: 'VALIDATION' })
+      expect(client.availabilityException.createMany).not.toHaveBeenCalled()
+    })
+
+    it('scopes exception removal to the authorized domain', async () => {
+      const id = '3f2b6f6e-8d52-4c43-9c1a-6a1f0b1a2c3d'
+      const res = await onRemoveAvailabilityExceptions(DOMAIN_A, [id])
+      expect(res.ok).toBe(true)
+      expect(client.availabilityException.deleteMany).toHaveBeenCalledWith({
+        where: { domainId: DOMAIN_A, id: { in: [id] } },
+      })
+    })
+
+    it('reports canEdit and falls back to defaults only before the first save', async () => {
+      ;(client.domain.findUnique as any).mockResolvedValue({
+        slotMinutes: 30, bufferMinutes: 0, minNoticeHours: 2, maxDaysAhead: 30, timezone: 'UTC', availabilityConfigured: false,
+      })
+      const fresh = await onGetAvailability(DOMAIN_A)
+      expect(fresh.ok && fresh.data.canEdit).toBe(true)
+      expect(fresh.ok && fresh.data.rules).toHaveLength(5)
+
+      ;(client.domain.findUnique as any).mockResolvedValue({
+        slotMinutes: 30, bufferMinutes: 0, minNoticeHours: 2, maxDaysAhead: 30, timezone: 'UTC', availabilityConfigured: true,
+      })
+      const closed = await onGetAvailability(DOMAIN_A)
+      expect(closed.ok && closed.data.rules).toEqual([])
     })
   })
 
   describe('AGENT', () => {
     beforeEach(() => setMemberships({ [DOMAIN_A]: 'AGENT' }))
 
-    it('cannot create an availability rule', async () => {
-      await expect(onSetAvailabilityRule(DOMAIN_A, 1, 540, 1020)).rejects.toThrow('FORBIDDEN')
-      expect(client.availabilityRule.create).not.toHaveBeenCalled()
-      expect(client.availabilityRule.update).not.toHaveBeenCalled()
+    it('can read availability but is told it cannot edit', async () => {
+      const res = await onGetAvailability(DOMAIN_A)
+      expect(res.ok && res.data.canEdit).toBe(false)
     })
 
-    it('cannot delete an availability rule', async () => {
-      await expect(onDeleteAvailabilityRule(DOMAIN_A, 1)).rejects.toThrow('FORBIDDEN')
-      expect(client.availabilityRule.delete).not.toHaveBeenCalled()
-    })
-
-    it('cannot set an availability exception', async () => {
-      await expect(onSetAvailabilityException(DOMAIN_A, '2026-12-24', true)).rejects.toThrow('FORBIDDEN')
-      expect(client.availabilityException.create).not.toHaveBeenCalled()
-      expect(client.availabilityException.update).not.toHaveBeenCalled()
+    it('cannot save, block or unblock', async () => {
+      expect(await onSaveAvailability(DOMAIN_A, VALID_SAVE)).toMatchObject({ ok: false, error: 'FORBIDDEN' })
+      expect(await onAddAvailabilityExceptions(DOMAIN_A, ['2026-12-24'])).toMatchObject({ ok: false, error: 'FORBIDDEN' })
+      expect(
+        await onRemoveAvailabilityExceptions(DOMAIN_A, ['3f2b6f6e-8d52-4c43-9c1a-6a1f0b1a2c3d'])
+      ).toMatchObject({ ok: false, error: 'FORBIDDEN' })
+      expect(client.$transaction).not.toHaveBeenCalled()
+      expect(client.availabilityException.deleteMany).not.toHaveBeenCalled()
     })
   })
 
@@ -127,13 +189,10 @@ describe('availability authorization', () => {
       setMemberships({ [DOMAIN_A]: 'OWNER' })
     })
 
-    it('cannot create, delete, or set availability', async () => {
-      await expect(onSetAvailabilityRule(DOMAIN_A, 1, 540, 1020)).rejects.toThrow('UNAUTHORIZED')
-      await expect(onDeleteAvailabilityRule(DOMAIN_A, 1)).rejects.toThrow('UNAUTHORIZED')
-      await expect(onSetAvailabilityException(DOMAIN_A, '2026-12-24', true)).rejects.toThrow('UNAUTHORIZED')
-      expect(client.availabilityRule.create).not.toHaveBeenCalled()
-      expect(client.availabilityRule.delete).not.toHaveBeenCalled()
-      expect(client.availabilityException.create).not.toHaveBeenCalled()
+    it('cannot read or change availability', async () => {
+      expect(await onGetAvailability(DOMAIN_A)).toMatchObject({ ok: false, error: 'UNAUTHORIZED' })
+      expect(await onSaveAvailability(DOMAIN_A, VALID_SAVE)).toMatchObject({ ok: false, error: 'UNAUTHORIZED' })
+      expect(client.$transaction).not.toHaveBeenCalled()
     })
   })
 
@@ -141,41 +200,11 @@ describe('availability authorization', () => {
     beforeEach(() => setMemberships({ [DOMAIN_A]: 'OWNER' }))
 
     it('rejects a user from another domain', async () => {
-      await expect(onSetAvailabilityRule(DOMAIN_B, 1, 540, 1020)).rejects.toThrow('FORBIDDEN')
-      await expect(onDeleteAvailabilityRule(DOMAIN_B, 1)).rejects.toThrow('FORBIDDEN')
-      await expect(onSetAvailabilityException(DOMAIN_B, '2026-12-24', true)).rejects.toThrow('FORBIDDEN')
-      expect(client.availabilityRule.create).not.toHaveBeenCalled()
-      expect(client.availabilityRule.delete).not.toHaveBeenCalled()
-      expect(client.availabilityException.create).not.toHaveBeenCalled()
-    })
-
-    it('scopes rule deletion to the authorized domain', async () => {
-      // A rule with the same weekday exists in another tenant; the query must
-      // never match it because domainId is part of the lookup.
-      ;(client.availabilityRule.findFirst as any).mockImplementation(async ({ where }: any) =>
-        where.domainId === DOMAIN_A ? null : { id: 'foreign-rule', domainId: DOMAIN_B, weekday: 1 }
-      )
-      const res = await onDeleteAvailabilityRule(DOMAIN_A, 1)
-      expect(res.ok).toBe(true)
-      expect(client.availabilityRule.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ domainId: DOMAIN_A, weekday: 1 }) })
-      )
-      expect(client.availabilityRule.delete).not.toHaveBeenCalled()
-    })
-
-    it('scopes exceptions to the authorized domain', async () => {
-      ;(client.availabilityException.findFirst as any).mockImplementation(async ({ where }: any) =>
-        where.domainId === DOMAIN_A ? null : { id: 'foreign-exc', domainId: DOMAIN_B }
-      )
-      const res = await onSetAvailabilityException(DOMAIN_A, '2026-12-24', true)
-      expect(res.ok).toBe(true)
-      expect(client.availabilityException.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ domainId: DOMAIN_A }) })
-      )
-      expect(client.availabilityException.create).toHaveBeenCalledWith(
-        expect.objectContaining({ data: expect.objectContaining({ domainId: DOMAIN_A }) })
-      )
-      expect(client.availabilityException.update).not.toHaveBeenCalled()
+      expect(await onGetAvailability(DOMAIN_B)).toMatchObject({ ok: false, error: 'FORBIDDEN' })
+      expect(await onSaveAvailability(DOMAIN_B, VALID_SAVE)).toMatchObject({ ok: false, error: 'FORBIDDEN' })
+      expect(await onAddAvailabilityExceptions(DOMAIN_B, ['2026-12-24'])).toMatchObject({ ok: false, error: 'FORBIDDEN' })
+      expect(client.$transaction).not.toHaveBeenCalled()
+      expect(client.availabilityRule.deleteMany).not.toHaveBeenCalled()
     })
   })
 })

@@ -108,6 +108,26 @@ describe('SessionBody', () => {
     expect(SessionBody.safeParse({ key: PUBLIC_KEY, utm: tooMany }).success).toBe(false)
   })
 
+  it('accepts referrer and advertising click ids but rejects malformed values', () => {
+    const parsed = SessionBody.parse({
+      key: PUBLIC_KEY,
+      referrer: 'https://www.google.com/search?q=flats',
+      gclid: 'abc_123',
+      fbclid: 'fb.1',
+    })
+    expect(parsed.referrer).toContain('google.com')
+    expect(parsed.gclid).toBe('abc_123')
+    expect(parsed.fbclid).toBe('fb.1')
+
+    expect(
+      SessionBody.safeParse({ key: PUBLIC_KEY, referrer: 'javascript:alert(1)' }).success
+    ).toBe(false)
+    expect(SessionBody.safeParse({ key: PUBLIC_KEY, gclid: '<script>' }).success).toBe(false)
+    expect(
+      SessionBody.safeParse({ key: PUBLIC_KEY, utm: { utm_source: 'x'.repeat(151) } }).success
+    ).toBe(false)
+  })
+
   it('rejects an unsupported locale', () => {
     expect(SessionBody.safeParse({ key: PUBLIC_KEY, locale: 'fr' }).success).toBe(false)
   })

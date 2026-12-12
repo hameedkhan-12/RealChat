@@ -84,6 +84,37 @@ describe('booking integrity (real PostgreSQL)', () => {
     expect(count).toBe(1)
   })
 
+  it('rejects bookings once the owner has saved a closed (empty) schedule', async () => {
+    const { domain, token } = await setupBookableDomain()
+    await client.availabilityRule.deleteMany({ where: { domainId: domain.id } })
+    await client.domain.update({ where: { id: domain.id }, data: { availabilityConfigured: true } })
+
+    const res = await POST(bookingRequest(token, slotAt(), 'closed@example.com'))
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ error: 'SLOT_UNAVAILABLE' })
+    expect(await client.booking.count({ where: { domainId: domain.id } })).toBe(0)
+  })
+
+  it('honours both intervals of a split day and rejects the gap between them', async () => {
+    const { domain, token } = await setupBookableDomain()
+    // 00:00-01:00 and 02:00-24:00 every day, leaving a 01:00-02:00 gap.
+    await client.availabilityRule.deleteMany({ where: { domainId: domain.id } })
+    await client.availabilityRule.createMany({
+      data: [0, 1, 2, 3, 4, 5, 6].flatMap((weekday) => [
+        { domainId: domain.id, weekday, startMinute: 0, endMinute: 60 },
+        { domainId: domain.id, weekday, startMinute: 120, endMinute: 24 * 60 },
+      ]),
+    })
+    await client.domain.update({ where: { id: domain.id }, data: { availabilityConfigured: true } })
+
+    const inGap = await POST(bookingRequest(token, slotAt(3, 1), 'gap@example.com'))
+    expect(inGap.status).toBe(409)
+
+    const inSecondInterval = await POST(bookingRequest(token, slotAt(3, 10), 'split@example.com'))
+    expect(inSecondInterval.status).toBe(200)
+  })
+
   it('rejects an overlapping confirmed booking with 409 SLOT_UNAVAILABLE', async () => {
     const { domain, token } = await setupBookableDomain()
     const startsAt = slotAt()

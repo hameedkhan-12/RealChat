@@ -11,6 +11,12 @@ import {
   OWNER_REOPEN_TARGETS,
   isTerminalLeadStatus,
 } from '@/lib/lead-stages'
+import {
+  ensureLeadAttribution,
+  recordLeadCaptured,
+  recordStageEvent,
+} from '@/server/attribution'
+import { enqueueBusinessNotifications } from '@/server/communications/communication.service'
 
 export { LEAD_STAGES, LEAD_STAGE_LABELS, LEAD_STAGE_TRANSITIONS, OWNER_REOPEN_TARGETS, isTerminalLeadStatus }
 
@@ -28,6 +34,33 @@ function isUniqueConstraintError(error: unknown): boolean {
 }
 
 type LeadDb = Prisma.TransactionClient
+
+/**
+ * Notification rows are created in the same transaction as the lead itself.
+ * Provider delivery happens later, so an SMTP/WhatsApp outage can never roll
+ * back lead capture or break the questionnaire.
+ */
+async function enqueueLeadNotifications(
+  db: LeadDb,
+  input: { domainId: string; leadId: string; roomId: string; email: string | null; phone: string | null }
+) {
+  await enqueueBusinessNotifications(db, {
+    domainId: input.domainId,
+    eventType: 'LEAD_CREATED',
+    leadId: input.leadId,
+    roomId: input.roomId,
+  })
+  if (input.email || input.phone) {
+    await enqueueBusinessNotifications(db, {
+      domainId: input.domainId,
+      eventType: 'VISITOR_CONFIRMATION',
+      leadId: input.leadId,
+      roomId: input.roomId,
+      emailRecipient: input.email,
+      whatsappRecipient: input.phone,
+    })
+  }
+}
 
 /**
  * Create the one Lead row for a conversation once the visitor has provided a
@@ -54,6 +87,17 @@ export async function ensureLeadForRoom(db: LeadDb, roomId: string) {
 
   const existing = await db.lead.findUnique({ where: { roomId } })
   if (existing) {
+    // Older leads may predate attribution/event capture; both helpers are
+    // idempotent and never overwrite the lead's first touch.
+    await ensureLeadAttribution(db, existing)
+    await recordLeadCaptured(db, existing)
+    await enqueueLeadNotifications(db, {
+      domainId: room.domainId,
+      leadId: existing.id,
+      roomId: room.id,
+      email: room.customer.email,
+      phone: room.customer.phone,
+    })
     // Keep the project association current if the visitor selects one after
     // the first contact answer was captured.
     if (room.projectId && !existing.projectId) {
@@ -92,10 +136,33 @@ export async function ensureLeadForRoom(db: LeadDb, roomId: string) {
         metadata: { roomId: room.id },
       },
     })
+    // Same transaction as the business operation, and idempotent by leadId /
+    // dedupeKey. Attribution is captured from the existing ChatRoom fields.
+    await ensureLeadAttribution(db, lead)
+    await recordLeadCaptured(db, lead)
+    await enqueueLeadNotifications(db, {
+      domainId: room.domainId,
+      leadId: lead.id,
+      roomId: room.id,
+      email: room.customer.email,
+      phone: room.customer.phone,
+    })
     return lead
   } catch (error) {
     if (isUniqueConstraintError(error)) {
-      return db.lead.findUnique({ where: { roomId } })
+      const raced = await db.lead.findUnique({ where: { roomId } })
+      if (raced) {
+        await ensureLeadAttribution(db, raced)
+        await recordLeadCaptured(db, raced)
+        await enqueueLeadNotifications(db, {
+          domainId: room.domainId,
+          leadId: raced.id,
+          roomId: room.id,
+          email: room.customer.email,
+          phone: room.customer.phone,
+        })
+      }
+      return raced
     }
     throw error
   }
@@ -125,7 +192,14 @@ export async function changeLeadStatus(input: ChangeLeadStatusInput) {
   return client.$transaction(async (tx) => {
     const lead = await tx.lead.findFirst({
       where: { id: input.leadId, domainId: input.domainId },
-      select: { id: true, status: true, convertedAt: true, lostReason: true },
+      select: {
+        id: true,
+        status: true,
+        convertedAt: true,
+        lostReason: true,
+        roomId: true,
+        projectId: true,
+      },
     })
     if (!lead) throw new HttpError(404, 'LEAD_NOT_FOUND')
 
@@ -150,7 +224,7 @@ export async function changeLeadStatus(input: ChangeLeadStatusInput) {
       },
     })
 
-    await tx.leadStageHistory.create({
+    const history = await tx.leadStageHistory.create({
       data: {
         leadId: lead.id,
         domainId: input.domainId,
@@ -159,6 +233,17 @@ export async function changeLeadStatus(input: ChangeLeadStatusInput) {
         changedById: input.actorUserId,
         note: input.note?.trim() || null,
       },
+      select: { id: true },
+    })
+
+    await recordStageEvent(tx, {
+      historyId: history.id,
+      leadId: lead.id,
+      domainId: input.domainId,
+      roomId: lead.roomId,
+      projectId: lead.projectId,
+      toStatus: input.status,
+      occurredAt: now,
     })
 
     await tx.leadActivity.create({
@@ -334,6 +419,12 @@ export type ReminderResult = {
  * failure releases the claim so a later run can retry, and never touches the
  * follow-up's business status. The only duplicate window is a process crash
  * after the provider accepts the message but before `reminderSentAt` commits.
+ */
+/**
+ * @deprecated P1.4 routes new reminders through `CommunicationDelivery` and the
+ * authenticated `/api/cron/communications` worker. This legacy implementation
+ * remains exported for backwards compatibility and its existing tests; it is no
+ * longer called by the housekeeping cron. Keep it for a single release only.
  */
 export async function processFollowUpReminders(input: {
   now?: Date

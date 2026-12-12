@@ -8,6 +8,9 @@ import { HttpError } from '@/lib/errors'
 import { LeadQualificationInputSchema, type LeadQualificationInput } from '@/lib/validation'
 import { z } from 'zod'
 import {
+  sendAgentWhatsAppReply,
+} from '@/server/communications/whatsapp/whatsapp.service'
+import {
   requestHandoff,
   takeOverConversation,
   returnConversationToBot,
@@ -188,10 +191,39 @@ export const onOwnerSendMessage = async (
     // Publish only after the transaction committed. Publishes to the room
     // channel (open transcript) and the domain channel (inbox).
     await publishMessageCreated(parsed.data.chatRoomId, created.id, parsed.data.domainId)
+
+    // WhatsApp replies use the same ownership state machine as widget replies.
+    // The message is already persisted; a provider failure is reported to the
+    // agent and stored on the message instead of rolling back the write.
+    let whatsapp:
+      | { accepted: boolean; error?: string; deliveryStatus: string }
+      | undefined
+    if (created.channel === 'WHATSAPP') {
+      try {
+        const sent = await sendAgentWhatsAppReply({
+          domainId: parsed.data.domainId,
+          roomId: parsed.data.chatRoomId,
+          messageId: created.id,
+          content: parsed.data.content,
+        })
+        whatsapp = { ...sent, deliveryStatus: sent.accepted ? 'SENT' : 'FAILED' }
+      } catch (e) {
+        if (e instanceof HttpError) {
+          await client.chatMessage.updateMany({
+            where: { id: created.id },
+            data: { deliveryStatus: 'FAILED', deliveryError: e.code },
+          })
+          return { ok: false, error: e.code, status: e.status }
+        }
+        throw e
+      }
+    }
+
     return {
       ok: true,
       data: {
         message: [{ ...created, role: 'assistant' }],
+        ...(whatsapp ? { whatsapp } : {}),
       },
     }
   } catch (e) {
@@ -337,6 +369,9 @@ export const onGetChatMessages = async (
             createdAt: true,
             seen: true,
             senderUserId: true,
+            deliveryStatus: true,
+            deliveryError: true,
+            providerMessageId: true,
           },
           where,
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],

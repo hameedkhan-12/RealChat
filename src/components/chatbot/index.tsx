@@ -14,6 +14,9 @@ type Props = {
   publicKey?: string
   pageUrl?: string
   utm?: Record<string, string>
+  referrer?: string
+  gclid?: string
+  fbclid?: string
   lang?: 'en' | 'ar'
 }
 
@@ -118,7 +121,7 @@ function renderMessage(
   )
 }
 
-export default function ChatWidget({ publicKey, pageUrl, utm, lang }: Props) {
+export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, fbclid, lang }: Props) {
   const {
     botOpened, onOpenChatBot, handleSendMessage, onSelectOption, onBookSlot, onRestartChat,
     onChats, onAiTyping, currentBot, loading, config, sessionToken,
@@ -129,7 +132,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, lang }: Props) {
     bookingOpen, bookingLoading, bookingError, bookingSlots, bookingSelected,
     bookingSubmitting, bookingConfirmed, closeBooking, selectBookingSlot, submitBooking,
     openBooking,
-  } = useChatBot({ publicKey, pageUrl, utm, locale: lang })
+  } = useChatBot({ publicKey, pageUrl, utm, referrer, gclid, fbclid, locale: lang })
 
   const brand = config?.brand
   const domainName = config?.domain.name || 'Business'

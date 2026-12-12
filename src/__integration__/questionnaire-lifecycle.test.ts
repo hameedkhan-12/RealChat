@@ -23,6 +23,13 @@ vi.mock('@/lib/prisma', () => ({
     lead: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     leadStageHistory: { create: vi.fn() },
     leadActivity: { create: vi.fn() },
+    leadAttribution: { findUnique: vi.fn(async () => null), createMany: vi.fn(async () => ({ count: 0 })) },
+    leadConversionEvent: { createMany: vi.fn(async () => ({ count: 0 })) },
+    domain: {
+      findUnique: vi.fn(async () => ({ notificationEmails: [], notifyNewLeadEmail: true })),
+    },
+    whatsAppConfig: { findUnique: vi.fn(async () => null) },
+    communicationDelivery: { createMany: vi.fn(async () => ({ count: 0 })) },
     $queryRaw: vi.fn(async () => [
       {
         id: 'room-1',
