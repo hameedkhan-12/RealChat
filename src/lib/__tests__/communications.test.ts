@@ -5,7 +5,9 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   isFinalAttempt,
   maskRecipient,
+  normalizeBsuid,
   normalizeWhatsAppId,
+  whatsAppRecipient,
   retryDelayMs,
   sanitizeProviderError,
   whatsappTemplateFor,
@@ -38,6 +40,18 @@ describe('communication primitives', () => {
     expect(normalizeWhatsAppId('+1 (415) 555-0100')).toBe('14155550100')
     expect(normalizeWhatsAppId('123')).toBeNull()
     expect(normalizeWhatsAppId('not-a-phone')).toBeNull()
+  })
+
+  it('recognises BSUIDs and picks the matching send field', () => {
+    expect(normalizeBsuid('US.13491208655302741918')).toBe('US.13491208655302741918')
+    expect(normalizeBsuid('US.ENT.11815799212886844830')).toBe('US.ENT.11815799212886844830')
+    expect(normalizeBsuid('us.123')).toBeNull()
+    expect(normalizeBsuid('14155550100')).toBeNull()
+    expect(normalizeBsuid('US.12 34')).toBeNull()
+    // A short BSUID's digits would pass as a phone number: BSUID must win.
+    expect(whatsAppRecipient('PK.1234567890')).toEqual({ recipient: 'PK.1234567890' })
+    expect(whatsAppRecipient('+1 415 555 0100')).toEqual({ to: '14155550100' })
+    expect(whatsAppRecipient('nope')).toBeNull()
   })
 
   it('masks recipients and sanitizes provider errors', () => {
@@ -169,6 +183,29 @@ describe('WhatsApp Cloud API adapter', () => {
     expect(payload.template.name).toBe('lead_alert')
     expect(payload.template.components[0].parameters).toHaveLength(4)
     expect((init.headers as Record<string, string>).Authorization).toContain('Bearer test-token')
+  })
+
+  it('sends to a BSUID through recipient, never to', async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ messages: [{ id: 'wamid.2' }] }), { status: 200 })
+    )
+    await sendWhatsApp(credentials, { recipient: 'US.13491208655302741918', text: 'hi' }, fetchImpl as never)
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    const payload = JSON.parse(init.body as string)
+    expect(payload.recipient).toBe('US.13491208655302741918')
+    expect(payload).not.toHaveProperty('to')
+  })
+
+  it('refuses a send with neither or both recipient fields', async () => {
+    const fetchImpl = vi.fn()
+    expect(await sendWhatsApp(credentials, { text: 'hi' }, fetchImpl as never)).toMatchObject({
+      status: 'FAILED',
+      error: 'INVALID_RECIPIENT',
+    })
+    expect(
+      await sendWhatsApp(credentials, { to: '14155550100', recipient: 'US.1', text: 'hi' }, fetchImpl as never)
+    ).toMatchObject({ status: 'FAILED', error: 'INVALID_RECIPIENT' })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('does not claim acceptance when the provider only returns 2xx', async () => {

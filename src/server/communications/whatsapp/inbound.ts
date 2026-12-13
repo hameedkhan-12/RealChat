@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client'
 import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
 import { logger } from '@/lib/logger'
-import { normalizeWhatsAppId } from '@/lib/communications'
+import { normalizeBsuid, normalizeWhatsAppId } from '@/lib/communications'
 import { publishMessageCreated } from '@/server/conversation-ownership'
 import { enqueueDelivery } from '../delivery-store'
 
@@ -14,10 +14,12 @@ export type WhatsAppWebhookPayload = {
     changes?: Array<{
       value?: {
         metadata?: { phone_number_id?: string; display_phone_number?: string }
-        contacts?: Array<{ wa_id?: string; profile?: { name?: string } }>
+        contacts?: Array<{ wa_id?: string; user_id?: string; profile?: { name?: string; username?: string } }>
         messages?: Array<{
           id?: string
           from?: string
+          from_user_id?: string
+          system?: { type?: string; user_id?: string; previous_user_id?: string }
           type?: string
           timestamp?: string
           text?: { body?: string }
@@ -39,6 +41,7 @@ export type WebhookResult = {
   inboundMessages: number
   duplicateMessages: number
   statusUpdates: number
+  identityChanges: number
   skipped: number
 }
 
@@ -56,6 +59,8 @@ function isUniqueError(error: unknown): boolean {
 type WebhookMessage = {
   id?: string
   from?: string
+  from_user_id?: string
+  system?: { type?: string; user_id?: string; previous_user_id?: string }
   type?: string
   timestamp?: string
   text?: { body?: string }
@@ -71,34 +76,49 @@ function messageText(message: WebhookMessage): string | null {
 
 type ChannelContext = { domainId: string; workspaceId: string; channelId: string | null }
 
-async function resolveCustomer(input: ChannelContext & {
-  waId: string
-  name: string | null
-}) {
-  // A known identity is an exact unique-index hit; no phone scan needed.
-  const identity = await client.contactIdentity.findUnique({
-    where: { domainId_kind_externalId: { domainId: input.domainId, kind: 'WA_ID', externalId: input.waId } },
-    select: { customerId: true },
-  })
-  if (identity) return identity.customerId
+/**
+ * Who sent an inbound message. Meta always sends the BSUID
+ * (`from_user_id`) and omits the phone (`from`) when a user with a username
+ * shares none, so either may be missing, but never both.
+ */
+type SenderIds = { waId: string | null; bsuid: string | null }
 
-  // Only an exact, unambiguous match inside this domain may be reused. A
-  // partial phone match or multiple matches always creates a fresh customer.
-  const candidates = await client.customer.findMany({
-    where: { domainId: input.domainId, phone: { not: null } },
-    select: { id: true, phone: true },
-    take: 500,
+function identityKeys(ids: SenderIds) {
+  return [
+    ...(ids.bsuid ? [{ kind: 'WA_BSUID' as const, externalId: ids.bsuid }] : []),
+    ...(ids.waId ? [{ kind: 'WA_ID' as const, externalId: ids.waId }] : []),
+  ]
+}
+
+async function resolveCustomer(input: ChannelContext & SenderIds & { name: string | null }) {
+  // A known identity is an exact unique-index hit; BSUID wins over phone
+  // because it survives a phone number change.
+  const identities = await client.contactIdentity.findMany({
+    where: { domainId: input.domainId, OR: identityKeys(input) },
+    select: { kind: true, customerId: true },
   })
-  const matches = candidates.filter(
-    (candidate) => normalizeWhatsAppId(candidate.phone) === input.waId
-  )
-  if (matches.length === 1) return matches[0].id
+  const known = identities.find((i) => i.kind === 'WA_BSUID') ?? identities[0]
+  if (known) return known.customerId
+
+  if (input.waId) {
+    // Only an exact, unambiguous match inside this domain may be reused. A
+    // partial phone match or multiple matches always creates a fresh customer.
+    const candidates = await client.customer.findMany({
+      where: { domainId: input.domainId, phone: { not: null } },
+      select: { id: true, phone: true },
+      take: 500,
+    })
+    const matches = candidates.filter(
+      (candidate) => normalizeWhatsAppId(candidate.phone) === input.waId
+    )
+    if (matches.length === 1) return matches[0].id
+  }
 
   const created = await client.customer.create({
     data: {
       domainId: input.domainId,
       name: input.name,
-      phone: `+${input.waId}`,
+      phone: input.waId ? `+${input.waId}` : null,
       // The person initiated contact with the business, which is the existing
       // consent signal for this channel. No widget consent is copied over.
       consentAt: new Date(),
@@ -108,34 +128,55 @@ async function resolveCustomer(input: ChannelContext & {
   return created.id
 }
 
-/** Records the wa_id → customer link; a concurrent writer winning is fine. */
-async function rememberIdentity(input: ChannelContext & { waId: string; customerId: string }) {
+/** Records the sender's ids for this customer; an existing link is kept. */
+async function rememberIdentities(input: ChannelContext & SenderIds & { customerId: string }) {
   await client.contactIdentity.createMany({
-    data: {
+    data: identityKeys(input).map((key) => ({
       workspaceId: input.workspaceId,
       domainId: input.domainId,
       customerId: input.customerId,
-      channelType: 'WHATSAPP',
-      kind: 'WA_ID',
-      externalId: input.waId,
-    },
+      channelType: 'WHATSAPP' as const,
+      ...key,
+    })),
     skipDuplicates: true,
   })
 }
 
-async function resolveRoom(input: ChannelContext & { waId: string; name: string | null }) {
-  const existing = await client.chatRoom.findFirst({
-    where: {
-      domainId: input.domainId,
-      channel: 'WHATSAPP',
-      externalThreadId: input.waId,
-    },
-    select: { id: true },
+/** Thread keys, phone first: a thread started by phone keeps its key when
+ *  the user later adopts a username. */
+function threadKeys(ids: SenderIds): string[] {
+  return [ids.waId, ids.bsuid].filter((v): v is string => Boolean(v))
+}
+
+async function findRoom(domainId: string, ids: SenderIds) {
+  return client.chatRoom.findFirst({
+    where: { domainId, channel: 'WHATSAPP', externalThreadId: { in: threadKeys(ids) } },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, customerId: true },
   })
-  if (existing) return { roomId: existing.id, created: false }
+}
+
+async function resolveRoom(input: ChannelContext & SenderIds & { name: string | null }) {
+  const existing = await findRoom(input.domainId, input)
+  if (existing) {
+    // A sender seen with both ids links the second one to the same contact,
+    // so a later BSUID-only message still lands in this thread's contact.
+    if (input.waId && input.bsuid) await rememberIdentities({ ...input, customerId: existing.customerId })
+    return { roomId: existing.id, created: false }
+  }
 
   const customerId = await resolveCustomer(input)
-  await rememberIdentity({ ...input, customerId })
+  await rememberIdentities({ ...input, customerId })
+
+  // A known contact writing under its other id (e.g. BSUID only, after the
+  // thread was keyed on the phone) continues its existing thread.
+  const contactThread = await client.chatRoom.findFirst({
+    where: { domainId: input.domainId, channel: 'WHATSAPP', customerId },
+    orderBy: { lastActivityAt: 'desc' },
+    select: { id: true },
+  })
+  if (contactThread) return { roomId: contactThread.id, created: false }
+
   try {
     const room = await client.chatRoom.create({
       data: {
@@ -143,7 +184,7 @@ async function resolveRoom(input: ChannelContext & { waId: string; name: string 
         channelId: input.channelId,
         customerId,
         channel: 'WHATSAPP',
-        externalThreadId: input.waId,
+        externalThreadId: threadKeys(input)[0],
         status: 'WAITING_AGENT',
         handoffRequestedAt: new Date(),
       },
@@ -152,17 +193,34 @@ async function resolveRoom(input: ChannelContext & { waId: string; name: string 
     return { roomId: room.id, created: true }
   } catch (error) {
     if (!isUniqueError(error)) throw error
-    const raced = await client.chatRoom.findFirst({
-      where: {
-        domainId: input.domainId,
-        channel: 'WHATSAPP',
-        externalThreadId: input.waId,
-      },
-      select: { id: true },
-    })
+    const raced = await findRoom(input.domainId, input)
     if (!raced) throw error
     return { roomId: raced.id, created: false }
   }
+}
+
+/**
+ * `user_changed_user_id`: the user's BSUID was reissued. Move the stored
+ * identity and any thread keyed on the old BSUID to the new one.
+ */
+async function applyBsuidChange(domainId: string, previous: string, next: string): Promise<boolean> {
+  return client.$transaction(async (tx) => {
+    const taken = await tx.contactIdentity.findUnique({
+      where: { domainId_kind_externalId: { domainId, kind: 'WA_BSUID', externalId: next } },
+      select: { id: true },
+    })
+    const moved = taken
+      ? { count: 0 }
+      : await tx.contactIdentity.updateMany({
+          where: { domainId, kind: 'WA_BSUID', externalId: previous },
+          data: { externalId: next },
+        })
+    const rooms = await tx.chatRoom.updateMany({
+      where: { domainId, channel: 'WHATSAPP', externalThreadId: previous },
+      data: { externalThreadId: next },
+    })
+    return moved.count + rooms.count > 0
+  })
 }
 
 type WebhookStatus = {
@@ -216,6 +274,7 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
     inboundMessages: 0,
     duplicateMessages: 0,
     statusUpdates: 0,
+    identityChanges: 0,
     skipped: 0,
   }
   if (payload.object !== 'whatsapp_business_account') return result
@@ -250,19 +309,34 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
       }
 
       for (const incoming of value.messages ?? []) {
+        if (incoming.type === 'system' && incoming.system?.type === 'user_changed_user_id') {
+          const previous = normalizeBsuid(incoming.system.previous_user_id)
+          const next = normalizeBsuid(incoming.system.user_id)
+          if (previous && next && (await applyBsuidChange(config.domainId, previous, next))) {
+            result.identityChanges += 1
+          } else {
+            result.skipped += 1
+          }
+          continue
+        }
         const providerMessageId = incoming.id?.trim()
         const waId = normalizeWhatsAppId(incoming.from)
+        const bsuid = normalizeBsuid(incoming.from_user_id)
         const text = messageText(incoming)
-        if (!providerMessageId || !waId || !text) {
+        if (!providerMessageId || (!waId && !bsuid) || !text) {
           result.skipped += 1
           continue
         }
-        const contactName = value.contacts?.find((c) => normalizeWhatsAppId(c.wa_id) === waId)?.profile?.name ?? null
+        const contact = value.contacts?.find(
+          (c) => (bsuid && c.user_id === bsuid) || (waId && normalizeWhatsAppId(c.wa_id) === waId)
+        )
+        const contactName = contact?.profile?.name ?? contact?.profile?.username ?? null
         const { roomId } = await resolveRoom({
           domainId: config.domainId,
           workspaceId: config.domain.workspaceId,
           channelId: config.channel?.id ?? null,
           waId,
+          bsuid,
           name: contactName?.slice(0, 200) ?? null,
         })
         const idempotencyKey = `wa-in:${providerMessageId}`
@@ -278,6 +352,7 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
                 channel: 'WHATSAPP',
                 providerMessageId,
                 waId,
+                bsuid,
               } satisfies Prisma.InputJsonValue,
             },
             select: { id: true },

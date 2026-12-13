@@ -3,7 +3,7 @@ import { client } from '@/lib/prisma'
 import { getEnv } from '@/env'
 import { HttpError } from '@/lib/http'
 import { decryptSecret } from '@/lib/secret-box'
-import { normalizeWhatsAppId } from '@/lib/communications'
+import { normalizeWhatsAppId, whatsAppRecipient } from '@/lib/communications'
 import type { ProviderSendResult, WhatsAppTemplateContent } from '../communication.types'
 import { sendWhatsApp, type WhatsAppCredentials } from './whatsapp.provider'
 
@@ -100,8 +100,8 @@ export async function sendAgentWhatsAppReply(input: {
   })
   if (!room) throw new HttpError(404, 'ROOM_NOT_FOUND')
 
-  const to = normalizeWhatsAppId(room.externalThreadId)
-  if (!to) throw new HttpError(409, 'WHATSAPP_RECIPIENT_INVALID')
+  const target = whatsAppRecipient(room.externalThreadId)
+  if (!target) throw new HttpError(409, 'WHATSAPP_RECIPIENT_INVALID')
 
   const lastInbound = room.messages[0]?.createdAt
   if (!lastInbound || Date.now() - lastInbound.getTime() > CUSTOMER_SERVICE_WINDOW_MS) {
@@ -111,7 +111,7 @@ export async function sendAgentWhatsAppReply(input: {
   const credentials = await getWhatsAppCredentials(input.domainId)
   if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
 
-  const result = await sendWhatsApp(credentials, { to, text: input.content })
+  const result = await sendWhatsApp(credentials, { ...target, text: input.content })
   if (result.status === 'ACCEPTED') {
     await client.chatMessage.updateMany({
       where: { id: input.messageId, chatRoomId: input.roomId },
