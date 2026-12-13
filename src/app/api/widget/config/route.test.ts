@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET } from './route'
 import { client } from '@/lib/prisma'
+import { resetEnvCacheForTests } from '@/env'
 vi.mock('@/lib/rate-limit', () => ({
   rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 9 }),
   getClientIp: () => '127.0.0.1',
@@ -19,10 +20,12 @@ describe('GET /api/widget/config', () => {
     vi.mocked(client.realEstateProject.findMany).mockResolvedValue([] as any)
     vi.stubEnv('TURNSTILE_SECRET_KEY', '')
     vi.stubEnv('NEXT_PUBLIC_TURNSTILE_SITE_KEY', '')
+    resetEnvCacheForTests()
   })
 
   afterEach(() => {
     vi.unstubAllEnvs()
+    resetEnvCacheForTests()
   })
 
   it('returns every client-required field from DB values and defaults', async () => {
