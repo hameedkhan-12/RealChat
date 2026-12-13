@@ -50,6 +50,12 @@ const PROD_REQUIRED = [
 export type Env = z.infer<typeof schema>
 let cached: Env | undefined
 
+/** Test-only: forget the validated environment so the next getEnv() re-reads
+ *  process.env (vi.stubEnv changes are otherwise invisible after first use). */
+export function resetEnvCacheForTests(): void {
+  cached = undefined
+}
+
 export function getEnv(): Env {
   if (cached) return cached
   const parsed = schema.safeParse(process.env)

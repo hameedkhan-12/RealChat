@@ -50,7 +50,11 @@ const errorText = (error?: string) => {
 const AvailabilityPage = () => {
   const [domains, setDomains] = useState<DomainOption[]>([])
   const [domainId, setDomainId] = useState('')
-  const [loading, setLoading] = useState(true)
+  // Loading is derived, not set inside effects: domains are loading until the
+  // first fetch settles, and a domain is loading until its own fetch settles.
+  const [domainsLoading, setDomainsLoading] = useState(true)
+  const [loadedDomainId, setLoadedDomainId] = useState<string | null>(null)
+  const loading = domainsLoading || (domainId !== '' && loadedDomainId !== domainId)
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [saved, setSaved] = useState<AvailabilityPayload | null>(null)
@@ -85,12 +89,12 @@ const AvailabilityPage = () => {
         const list = res?.domains ?? []
         setDomains(list)
         if (list.length > 0) setDomainId((prev) => prev || list[0].id)
-        else setLoading(false)
+        setDomainsLoading(false)
       })
       .catch(() => {
         if (cancelled) return
         setLoadError('Failed to load your domains.')
-        setLoading(false)
+        setDomainsLoading(false)
       })
     return () => {
       cancelled = true
@@ -100,7 +104,6 @@ const AvailabilityPage = () => {
   useEffect(() => {
     if (!domainId) return
     let cancelled = false
-    setLoading(true)
     onGetAvailability(domainId)
       .then((res) => {
         if (cancelled) return
@@ -112,7 +115,7 @@ const AvailabilityPage = () => {
         }
       })
       .catch(() => !cancelled && setLoadError('Failed to load availability.'))
-      .finally(() => !cancelled && setLoading(false))
+      .finally(() => !cancelled && setLoadedDomainId(domainId))
     return () => {
       cancelled = true
     }

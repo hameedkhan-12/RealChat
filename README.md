@@ -6,7 +6,8 @@ Embeddable AI chatbot widget for real estate websites. Built with Next.js 16, Ty
 
 - **Multi-tenant architecture**: Each tenant = one domain with isolated data
 - **Embeddable chat widget**: JavaScript embed script (`/embed.js`) for any website
-- **Rule-based conversation flow**: Server-side state machine with branching logic (no AI/LLM)- **Human handoff**: Bot → Waiting Agent → Live → Closed status machine
+- **Rule-based conversation flow**: Server-side state machine with branching logic (no AI/LLM)
+- **Human handoff**: Bot → Waiting Agent → Live → Closed status machine
 - **Appointment booking**: Timezone-aware slot generation with transactional booking
 - **Lead management**: Capture visitor leads with email/phone/name
 - **Brand customization**: Logo, colors, welcome message, position
@@ -157,6 +158,7 @@ docs/
 
 - [Backup and Recovery](docs/BACKUP_AND_RECOVERY.md) — PostgreSQL backup strategy, recovery procedure, RPO/RTO targets
 - [Deployment](docs/DEPLOYMENT.md) — Deployment procedure, migration process, rollback strategy
+- [Phase reports](docs/reports/) — Hardening and feature reports (P0.x, P1.x, R0 to R5.2)
 - [Security](SECURITY.md) — Authentication, authorization, tenant isolation, rate limiting, vulnerability reporting
 
 
