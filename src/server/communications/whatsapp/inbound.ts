@@ -4,8 +4,9 @@ import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
 import { logger } from '@/lib/logger'
 import { normalizeBsuid, normalizeWhatsAppId } from '@/lib/communications'
-import { publishMessageCreated } from '@/server/conversation-ownership'
+import { publishMessageCreated, publishMessageUpdated } from '@/server/conversation-ownership'
 import { enqueueDelivery } from '../delivery-store'
+import { parseInboundMessage, withReaction, type InboundWhatsAppMessage } from '@/lib/whatsapp/content'
 
 /** Minimal official Cloud API webhook shape (only fields we consume). */
 export type WhatsAppWebhookPayload = {
@@ -15,16 +16,14 @@ export type WhatsAppWebhookPayload = {
       value?: {
         metadata?: { phone_number_id?: string; display_phone_number?: string }
         contacts?: Array<{ wa_id?: string; user_id?: string; profile?: { name?: string; username?: string } }>
-        messages?: Array<{
-          id?: string
-          from?: string
-          from_user_id?: string
-          system?: { type?: string; user_id?: string; previous_user_id?: string }
-          type?: string
-          timestamp?: string
-          text?: { body?: string }
-          button?: { text?: string }
-        }>
+        messages?: Array<
+          InboundWhatsAppMessage & {
+            from?: string
+            from_user_id?: string
+            system?: { type?: string; user_id?: string; previous_user_id?: string }
+            timestamp?: string
+          }
+        >
         statuses?: Array<{
           id?: string
           status?: string
@@ -42,6 +41,7 @@ export type WebhookResult = {
   duplicateMessages: number
   statusUpdates: number
   identityChanges: number
+  reactions: number
   skipped: number
 }
 
@@ -52,26 +52,11 @@ const STATUS_MAP: Record<string, 'SENT' | 'DELIVERED' | 'READ' | 'FAILED'> = {
   failed: 'FAILED',
 }
 
+/** Delivery states in the only order they may advance. */
+const STATUS_ORDER = ['QUEUED', 'SENT', 'DELIVERED', 'READ', 'FAILED'] as const
+
 function isUniqueError(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { code?: string }).code === 'P2002')
-}
-
-type WebhookMessage = {
-  id?: string
-  from?: string
-  from_user_id?: string
-  system?: { type?: string; user_id?: string; previous_user_id?: string }
-  type?: string
-  timestamp?: string
-  text?: { body?: string }
-  button?: { text?: string }
-}
-
-function messageText(message: WebhookMessage): string | null {
-  const type = message.type ?? 'text'
-  if (type === 'text') return message.text?.body?.trim() ?? null
-  if (type === 'button') return message.button?.text?.trim() ?? null
-  return null
 }
 
 type ChannelContext = { domainId: string; workspaceId: string; channelId: string | null }
@@ -238,17 +223,17 @@ async function applyStatusUpdate(input: {
   const providerMessageId = input.status.id
   const mapped = STATUS_MAP[input.status.status ?? '']
   if (!providerMessageId || !mapped) return false
-  const message = await client.chatMessage.findFirst({
+  // Meta delivers statuses out of order. Each update only applies from an
+  // earlier state, in the WHERE clause, so read never falls back to
+  // delivered and a failed message is never revived, even under races.
+  const earlier = STATUS_ORDER.slice(0, STATUS_ORDER.indexOf(mapped))
+  const errorText = input.status.errors?.[0]?.title
+  const updated = await client.chatMessage.updateMany({
     where: {
       providerMessageId,
       chatRoom: { domainId: input.domainId, channel: 'WHATSAPP' },
+      OR: [{ deliveryStatus: null }, { deliveryStatus: { in: earlier } }],
     },
-    select: { id: true, chatRoomId: true },
-  })
-  if (!message) return false
-  const errorText = input.status.errors?.[0]?.title
-  await client.chatMessage.update({
-    where: { id: message.id },
     data: {
       deliveryStatus: mapped,
       ...(mapped === 'FAILED' && errorText ? { deliveryError: errorText.slice(0, 300) } : {}),
@@ -257,11 +242,20 @@ async function applyStatusUpdate(input: {
   // Notification deliveries are tracked by the provider message id too, so a
   // webhook can advance an outbound email/WhatsApp notification from
   // "provider accepted" to delivered/read/failed.
-  await client.communicationDelivery.updateMany({
-    where: { domainId: input.domainId, providerMessageId },
+  const notifications = await client.communicationDelivery.updateMany({
+    where: {
+      domainId: input.domainId,
+      providerMessageId,
+      status: { in: ['PENDING', 'PROCESSING', ...earlier.filter((st) => st !== 'QUEUED')] },
+    },
     data: { status: mapped },
   })
-  return true
+  if (updated.count + notifications.count > 0) return true
+  // Known but already further along: still a handled status, not a skip.
+  const known = await client.chatMessage.count({
+    where: { providerMessageId, chatRoom: { domainId: input.domainId, channel: 'WHATSAPP' } },
+  })
+  return known > 0
 }
 
 /**
@@ -275,6 +269,7 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
     duplicateMessages: 0,
     statusUpdates: 0,
     identityChanges: 0,
+    reactions: 0,
     skipped: 0,
   }
   if (payload.object !== 'whatsapp_business_account') return result
@@ -322,11 +317,20 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
         const providerMessageId = incoming.id?.trim()
         const waId = normalizeWhatsAppId(incoming.from)
         const bsuid = normalizeBsuid(incoming.from_user_id)
-        const text = messageText(incoming)
-        if (!providerMessageId || (!waId && !bsuid) || !text) {
+        const parsed = parseInboundMessage(incoming)
+        if (!providerMessageId || (!waId && !bsuid) || parsed.type === 'ignored') {
           result.skipped += 1
           continue
         }
+        if (parsed.type === 'reaction') {
+          if (await applyCustomerReaction(config.domainId, parsed.targetMessageId, parsed.emoji)) {
+            result.reactions += 1
+          } else {
+            result.skipped += 1
+          }
+          continue
+        }
+        const content = parsed.content
         const contact = value.contacts?.find(
           (c) => (bsuid && c.user_id === bsuid) || (waId && normalizeWhatsAppId(c.wa_id) === waId)
         )
@@ -345,15 +349,18 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
           const created = await client.chatMessage.create({
             data: {
               chatRoomId: roomId,
-              message: text.slice(0, 4000),
+              message: content.text,
+              kind: content.kind,
               senderType: 'VISITOR',
               idempotencyKey,
+              providerMessageId,
               metadata: {
                 channel: 'WHATSAPP',
                 providerMessageId,
                 waId,
                 bsuid,
-              } satisfies Prisma.InputJsonValue,
+                content,
+              } as Prisma.InputJsonValue,
             },
             select: { id: true },
           })
@@ -392,6 +399,24 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
     }
   }
   return result
+}
+
+/**
+ * A customer reaction annotates the message it targets (inbound or our own)
+ * instead of adding a message. An empty emoji removes it.
+ */
+async function applyCustomerReaction(domainId: string, targetMessageId: string, emoji: string): Promise<boolean> {
+  const target = await client.chatMessage.findFirst({
+    where: { providerMessageId: targetMessageId, chatRoom: { domainId, channel: 'WHATSAPP' } },
+    select: { id: true, chatRoomId: true, metadata: true },
+  })
+  if (!target) return false
+  await client.chatMessage.update({
+    where: { id: target.id },
+    data: { metadata: withReaction(target.metadata, 'customer', emoji) as Prisma.InputJsonValue },
+  })
+  await publishMessageUpdated(target.chatRoomId, target.id, domainId)
+  return true
 }
 
 /** Surface unexpected webhook processing errors without leaking payload data. */

@@ -1,4 +1,5 @@
 import type { Prisma, ChatRoomStatus } from '@prisma/client'
+import type { MessageContent } from '@/lib/whatsapp/content'
 import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
 import { logger } from '@/lib/logger'
@@ -98,19 +99,33 @@ async function publishRoomUpdated(
  *
  *  The room channel updates the open transcript (dashboard + widget); the
  *  domain channel updates the dashboard inbox ordering/last message. */
-export async function publishMessageCreated(roomId: string, messageId: string, domainId: string) {
+async function publishMessageEvent(
+  event: 'message.created' | 'message.updated',
+  roomId: string,
+  messageId: string,
+  domainId: string
+) {
   const pusher = getPusherServer()
   if (!pusher) return
   const payload = { roomId, messageId }
   const results = await Promise.allSettled([
-    pusher.trigger(roomChannel(roomId), 'message.created', payload),
-    pusher.trigger(domainChannel(domainId), 'message.created', payload),
+    pusher.trigger(roomChannel(roomId), event, payload),
+    pusher.trigger(domainChannel(domainId), event, payload),
   ])
   for (const result of results) {
     if (result.status === 'rejected') {
-      logger.warn('pusher message.created publish failed', { roomId, messageId, error: String(result.reason) })
+      logger.warn(`pusher ${event} publish failed`, { roomId, messageId, error: String(result.reason) })
     }
   }
+}
+
+export function publishMessageCreated(roomId: string, messageId: string, domainId: string) {
+  return publishMessageEvent('message.created', roomId, messageId, domainId)
+}
+
+/** An existing message changed (reaction, delivery state). Clients refetch it. */
+export function publishMessageUpdated(roomId: string, messageId: string, domainId: string) {
+  return publishMessageEvent('message.updated', roomId, messageId, domainId)
 }
 
 /** Widget session → BOT → WAITING_AGENT. Idempotent on repeated requests and
@@ -335,6 +350,8 @@ export type CreateAgentMessageInput = {
   clerkUserId: string
   content: string
   idempotencyKey?: string
+  /** Structured WhatsApp content (media, interactive). WhatsApp rooms only. */
+  richContent?: MessageContent
 }
 
 /** Create an agent message inside a transaction while holding a row lock on
@@ -347,6 +364,9 @@ export async function createAgentMessage(
   const room = await lockRoom(tx, input.roomId)
   if (!room || room.domainId !== input.domainId) throw new RoomNotFoundError()
   if (room.status === 'CLOSED') throw new RoomClosedError()
+  if (input.richContent && room.channel !== 'WHATSAPP') {
+    throw new HttpError(409, 'RICH_CONTENT_WHATSAPP_ONLY')
+  }
   if (room.status !== 'LIVE' || room.assignedToUserId !== input.clerkUserId) {
     throw new NotConversationOwnerError()
   }
@@ -369,7 +389,14 @@ export async function createAgentMessage(
       senderUserId: input.clerkUserId,
       idempotencyKey: input.idempotencyKey ?? null,
       deliveryStatus: room.channel === 'WHATSAPP' ? 'QUEUED' : null,
-      metadata: room.channel === 'WHATSAPP' ? { channel: 'WHATSAPP' } : undefined,
+      kind: input.richContent?.kind ?? null,
+      metadata:
+        room.channel === 'WHATSAPP'
+          ? ({
+              channel: 'WHATSAPP',
+              ...(input.richContent ? { content: input.richContent } : {}),
+            } as Prisma.InputJsonValue)
+          : undefined,
     },
     select: MESSAGE_SELECT,
   })

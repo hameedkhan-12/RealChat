@@ -1,11 +1,16 @@
 import 'server-only'
+import type { Prisma } from '@prisma/client'
 import { client } from '@/lib/prisma'
+import { withReaction } from '@/lib/whatsapp/content'
 import { getEnv } from '@/env'
 import { HttpError } from '@/lib/http'
 import { decryptSecret } from '@/lib/secret-box'
 import { normalizeWhatsAppId, whatsAppRecipient } from '@/lib/communications'
 import type { ProviderSendResult, WhatsAppTemplateContent } from '../communication.types'
-import { sendWhatsApp, type WhatsAppCredentials } from './whatsapp.provider'
+import { sendWhatsApp, type WhatsAppCredentials, type WhatsAppOutbound } from './whatsapp.provider'
+
+/** Message body without the recipient, which the service derives from the room. */
+export type AgentOutbound = Pick<WhatsAppOutbound, 'text' | 'interactive' | 'media' | 'contextMessageId'>
 
 export type WhatsAppConfigView = {
   domainId: string
@@ -74,6 +79,12 @@ export async function sendWhatsAppNotification(
 
 const CUSTOMER_SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000
 
+function assertServiceWindow(lastInbound: Date | undefined) {
+  if (!lastInbound || Date.now() - lastInbound.getTime() > CUSTOMER_SERVICE_WINDOW_MS) {
+    throw new HttpError(409, 'WHATSAPP_WINDOW_CLOSED')
+  }
+}
+
 /**
  * Free-form agent replies are only allowed inside Meta's 24-hour customer
  * service window. Outside it an approved template is required, so we fail
@@ -84,6 +95,8 @@ export async function sendAgentWhatsAppReply(input: {
   roomId: string
   messageId: string
   content: string
+  /** Rich content; defaults to `{ text: content }`. */
+  outbound?: AgentOutbound
 }): Promise<{ accepted: boolean; error?: string; providerMessageId?: string }> {
   const room = await client.chatRoom.findFirst({
     where: { id: input.roomId, domainId: input.domainId, channel: 'WHATSAPP' },
@@ -103,15 +116,12 @@ export async function sendAgentWhatsAppReply(input: {
   const target = whatsAppRecipient(room.externalThreadId)
   if (!target) throw new HttpError(409, 'WHATSAPP_RECIPIENT_INVALID')
 
-  const lastInbound = room.messages[0]?.createdAt
-  if (!lastInbound || Date.now() - lastInbound.getTime() > CUSTOMER_SERVICE_WINDOW_MS) {
-    throw new HttpError(409, 'WHATSAPP_WINDOW_CLOSED')
-  }
+  assertServiceWindow(room.messages[0]?.createdAt)
 
   const credentials = await getWhatsAppCredentials(input.domainId)
   if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
 
-  const result = await sendWhatsApp(credentials, { ...target, text: input.content })
+  const result = await sendWhatsApp(credentials, { ...target, ...(input.outbound ?? { text: input.content }) })
   if (result.status === 'ACCEPTED') {
     await client.chatMessage.updateMany({
       where: { id: input.messageId, chatRoomId: input.roomId },
@@ -129,4 +139,51 @@ export async function sendAgentWhatsAppReply(input: {
     data: { deliveryStatus: 'FAILED', deliveryError: result.error },
   })
   return { accepted: false, error: result.error }
+}
+
+/**
+ * Agent reaction to a message in a WhatsApp room (empty emoji removes it).
+ * Recorded on the target message once Meta accepts it.
+ */
+export async function sendAgentWhatsAppReaction(input: {
+  domainId: string
+  roomId: string
+  messageId: string
+  emoji: string
+}): Promise<{ accepted: boolean; error?: string }> {
+  const room = await client.chatRoom.findFirst({
+    where: { id: input.roomId, domainId: input.domainId, channel: 'WHATSAPP' },
+    select: {
+      externalThreadId: true,
+      messages: {
+        where: { senderType: 'VISITOR' },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+        select: { createdAt: true },
+      },
+    },
+  })
+  if (!room) throw new HttpError(404, 'ROOM_NOT_FOUND')
+  const target = await client.chatMessage.findFirst({
+    where: { id: input.messageId, chatRoomId: input.roomId },
+    select: { id: true, providerMessageId: true, metadata: true },
+  })
+  if (!target?.providerMessageId) throw new HttpError(404, 'MESSAGE_NOT_REACTABLE')
+  const recipient = whatsAppRecipient(room.externalThreadId)
+  if (!recipient) throw new HttpError(409, 'WHATSAPP_RECIPIENT_INVALID')
+  assertServiceWindow(room.messages[0]?.createdAt)
+  const credentials = await getWhatsAppCredentials(input.domainId)
+  if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
+
+  const result = await sendWhatsApp(credentials, {
+    ...recipient,
+    reaction: { messageId: target.providerMessageId, emoji: input.emoji },
+  })
+  if (result.status !== 'ACCEPTED') return { accepted: false, error: result.error }
+
+  await client.chatMessage.update({
+    where: { id: target.id },
+    data: { metadata: withReaction(target.metadata, 'agent', input.emoji) as Prisma.InputJsonValue },
+  })
+  return { accepted: true }
 }

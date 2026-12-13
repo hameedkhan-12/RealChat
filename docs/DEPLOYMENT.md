@@ -30,7 +30,7 @@ Never commit `.env` files. Required production variables (see `.env.example` for
 - `NEXT_PUBLIC_APP_URL` — Application base URL
 - `WIDGET_SESSION_TOKEN_KEY` — 32-byte AES-256-GCM key (base64 or 64-char hex) for encrypted session-token recovery. **Required in production.**
 - `COMMUNICATION_SECRET_KEY` — optional 32-byte key for encrypting stored WhatsApp access tokens (derived from `WIDGET_SESSION_TOKEN_KEY` when omitted)
-- `WHATSAPP_APP_SECRET` + `WHATSAPP_VERIFY_TOKEN` — required as a pair to enable the official Cloud API webhook. `WHATSAPP_GRAPH_VERSION` defaults to `v21.0`.
+- `WHATSAPP_APP_SECRET` + `WHATSAPP_VERIFY_TOKEN` — required as a pair to enable the official Cloud API webhook. `WHATSAPP_GRAPH_VERSION` defaults to `v25.0`.
 
 Server-only secrets must never be exposed through `NEXT_PUBLIC_` variables.
 
