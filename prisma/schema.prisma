@@ -392,6 +392,7 @@ model Domain {
   leadConversionEvents    LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
   whatsAppConfig          WhatsAppConfig?
+  whatsAppTemplates       WhatsAppTemplate[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -1022,6 +1023,43 @@ model WhatsAppConfig {
   channel Channel?
 
   @@index([domainId])
+}
+
+enum WhatsAppTemplateCategory {
+  MARKETING
+  UTILITY
+  AUTHENTICATION
+}
+
+/**
+ * A message template as Meta holds it for one WhatsApp Business Account,
+ * mirrored here by sync and kept current by template webhooks. Only
+ * APPROVED templates can be sent; `components` is Meta's own JSON.
+ */
+model WhatsAppTemplate {
+  id                String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId          String                   @db.Uuid
+  businessAccountId String
+  metaTemplateId    String
+  name              String
+  language          String
+  category          WhatsAppTemplateCategory
+  /// Meta status: APPROVED, PENDING, REJECTED, PAUSED, DISABLED, ...
+  status            String
+  parameterFormat   String                   @default("POSITIONAL")
+  components        Json
+  qualityScore      String?
+  rejectedReason    String?
+  lastSyncedAt      DateTime                 @default(now())
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@unique([domainId, metaTemplateId])
+  @@index([domainId, name, language])
+  @@index([businessAccountId, metaTemplateId])
+  @@index([domainId, status])
 }
 
 enum InboundEventStatus {

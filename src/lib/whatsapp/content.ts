@@ -55,6 +55,8 @@ export type MessageContent = {
   replyId?: string
   /** Provider id of the message this one quotes. */
   contextMessageId?: string
+  /** Template this message was sent from (outbound). */
+  template?: { id: string; name: string; language: string }
   /** Click-to-WhatsApp ad that started the conversation. */
   referral?: { sourceType?: string; sourceId?: string; sourceUrl?: string; headline?: string; ctwaClid?: string }
 }
