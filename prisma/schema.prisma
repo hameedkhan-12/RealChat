@@ -287,7 +287,7 @@ model Channel {
   chatRooms      ChatRoom[]
 
   @@unique([type, externalId])
-  @@unique([domainId, type])
+  @@index([domainId, type])
   @@index([workspaceId, type])
 }
 
@@ -391,7 +391,7 @@ model Domain {
   leadAttributions        LeadAttribution[]
   leadConversionEvents    LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
-  whatsAppConfig          WhatsAppConfig?
+  whatsAppConfigs         WhatsAppConfig[]
   whatsAppTemplates       WhatsAppTemplate[]
 
   @@index([publicKey])
@@ -561,9 +561,12 @@ model ChatRoom {
   communicationDeliveries CommunicationDelivery[]
 
   @@unique([domainId, idempotencyKey])
-  // One WhatsApp thread per (domain, phone). Widget rooms have a null
-  // externalThreadId, and PostgreSQL allows many nulls in a unique index.
-  @@unique([domainId, channel, externalThreadId])
+  // One WhatsApp thread per (business number, customer): Meta's 24h window
+  // is per number, so replies must leave from the number the customer wrote
+  // to. Widget rooms have a null externalThreadId, and PostgreSQL allows
+  // many nulls in a unique index.
+  @@unique([channelId, externalThreadId])
+  @@index([domainId, channel, externalThreadId])
   @@index([domainId])
   @@index([customerId])
   @@index([domainId, projectId])
@@ -1007,22 +1010,36 @@ model CommunicationDelivery {
  * server-only: the access token is stored encrypted and never returned by an
  * action or included in a client bundle.
  */
+/// One WhatsApp Business phone number. A domain can connect several; the
+/// conversation remembers which number it came in on (ChatRoom.channelId)
+/// and replies go out from that same number.
 model WhatsAppConfig {
-  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId              String    @unique @db.Uuid
-  phoneNumberId         String    @unique
-  businessAccountId     String?
-  displayPhoneNumber    String?
-  accessTokenCiphertext String
-  isActive              Boolean   @default(false)
-  lastVerifiedAt        DateTime?
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  id                        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId                  String    @db.Uuid
+  phoneNumberId             String    @unique
+  businessAccountId         String?
+  businessId                String?
+  displayPhoneNumber        String?
+  verifiedName              String?
+  qualityRating             String?
+  accessTokenCiphertext     String
+  /// Two-step verification PIN set at registration (encrypted).
+  registrationPinCiphertext String?
+  /// MANUAL (token pasted in settings) or EMBEDDED_SIGNUP.
+  onboardedVia              String    @default("MANUAL")
+  /// Used for notifications and conversations without a known number.
+  isDefault                 Boolean   @default(false)
+  isActive                  Boolean   @default(false)
+  lastError                 String?
+  lastVerifiedAt            DateTime?
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
 
   domain  Domain   @relation(fields: [domainId], references: [id], onDelete: Cascade)
   channel Channel?
 
-  @@index([domainId])
+  @@index([domainId, isDefault])
+  @@index([businessAccountId])
 }
 
 enum WhatsAppTemplateCategory {

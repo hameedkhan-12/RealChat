@@ -23,18 +23,24 @@ type MetaTemplate = {
   parameter_format?: string
 }
 
-/** Server-only: the WABA id and token for template management. */
-async function wabaCredentials(domainId: string) {
-  const config = await client.whatsAppConfig.findUnique({
-    where: { domainId },
+/**
+ * Server-only: a WABA id and a token that can manage it. With an account
+ * id, a number of the domain on that account; otherwise the default number.
+ */
+async function wabaCredentials(domainId: string, businessAccountId?: string) {
+  const config = await client.whatsAppConfig.findFirst({
+    where: { domainId, ...(businessAccountId ? { businessAccountId } : { businessAccountId: { not: null } }) },
+    orderBy: [{ isActive: 'desc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],
     select: { businessAccountId: true, accessTokenCiphertext: true },
   })
-  if (!config) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
-  if (!config.businessAccountId) throw new HttpError(409, 'WHATSAPP_BUSINESS_ACCOUNT_MISSING')
+  if (!config) {
+    const any = await client.whatsAppConfig.count({ where: { domainId } })
+    throw new HttpError(409, any ? 'WHATSAPP_BUSINESS_ACCOUNT_MISSING' : 'WHATSAPP_NOT_CONFIGURED')
+  }
   const accessToken = decryptSecret(domainId, config.accessTokenCiphertext)
   if (!accessToken) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
   return {
-    businessAccountId: config.businessAccountId,
+    businessAccountId: config.businessAccountId!,
     credentials: { accessToken, graphVersion: getEnv().WHATSAPP_GRAPH_VERSION },
   }
 }
@@ -71,8 +77,24 @@ function graphFailure(error: unknown): never {
  * returns are marked DELETED rather than removed, so message history that
  * references them stays readable.
  */
-export async function syncWhatsAppTemplates(domainId: string, fetchImpl?: FetchLike) {
-  const { businessAccountId, credentials } = await wabaCredentials(domainId)
+export async function syncWhatsAppTemplates(domainId: string, fetchImpl?: FetchLike, onlyAccountId?: string) {
+  const accounts = onlyAccountId
+    ? [onlyAccountId]
+    : (
+        await client.whatsAppConfig.findMany({
+          where: { domainId, businessAccountId: { not: null } },
+          distinct: ['businessAccountId'],
+          select: { businessAccountId: true },
+        })
+      ).map((c) => c.businessAccountId!)
+  if (!accounts.length) await wabaCredentials(domainId) // throws the right error
+  let synced = 0
+  for (const accountId of accounts) synced += await syncAccountTemplates(domainId, accountId, fetchImpl)
+  return { synced, accounts: accounts.length }
+}
+
+async function syncAccountTemplates(domainId: string, accountId: string, fetchImpl?: FetchLike) {
+  const { businessAccountId, credentials } = await wabaCredentials(domainId, accountId)
   const fetched: MetaTemplate[] = []
   let after: string | undefined
   try {
@@ -102,11 +124,11 @@ export async function syncWhatsAppTemplates(domainId: string, fetchImpl?: FetchL
       })
     }
     await tx.whatsAppTemplate.updateMany({
-      where: { domainId, metaTemplateId: { notIn: seen }, status: { not: 'DELETED' } },
+      where: { domainId, businessAccountId, metaTemplateId: { notIn: seen }, status: { not: 'DELETED' } },
       data: { status: 'DELETED', lastSyncedAt: new Date() },
     })
   })
-  return { synced: fetched.length }
+  return fetched.length
 }
 
 export type CreateTemplateInput = {
@@ -115,11 +137,13 @@ export type CreateTemplateInput = {
   category: WhatsAppTemplateCategory
   parameterFormat?: 'POSITIONAL' | 'NAMED'
   components: Record<string, unknown>[]
+  /** Target account; defaults to the default number's account. */
+  businessAccountId?: string
 }
 
 /** Submits a template for Meta review and stores it as PENDING. */
 export async function createWhatsAppTemplate(domainId: string, input: CreateTemplateInput, fetchImpl?: FetchLike) {
-  const { businessAccountId, credentials } = await wabaCredentials(domainId)
+  const { businessAccountId, credentials } = await wabaCredentials(domainId, input.businessAccountId)
   let created: { id: string; status?: string; category?: string }
   try {
     created = await graphRequest(
@@ -160,7 +184,7 @@ export async function createWhatsAppTemplate(domainId: string, input: CreateTemp
 export async function deleteWhatsAppTemplate(domainId: string, templateId: string, fetchImpl?: FetchLike) {
   const template = await client.whatsAppTemplate.findFirst({ where: { id: templateId, domainId } })
   if (!template) throw new HttpError(404, 'TEMPLATE_NOT_FOUND')
-  const { businessAccountId, credentials } = await wabaCredentials(domainId)
+  const { businessAccountId, credentials } = await wabaCredentials(domainId, template.businessAccountId)
   try {
     await graphRequest(
       credentials,

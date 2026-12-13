@@ -13,49 +13,120 @@ import { sendWhatsApp, type WhatsAppCredentials, type WhatsAppOutbound } from '.
 export type AgentOutbound = Pick<WhatsAppOutbound, 'text' | 'interactive' | 'media' | 'template' | 'contextMessageId'>
 
 export type WhatsAppConfigView = {
+  id: string
   domainId: string
   phoneNumberId: string
   businessAccountId: string | null
   displayPhoneNumber: string | null
+  verifiedName: string | null
+  qualityRating: string | null
+  onboardedVia: string
+  isDefault: boolean
   isActive: boolean
+  lastError: string | null
+  lastVerifiedAt: Date | null
+}
+
+type ConfigRow = {
+  id: string
+  domainId: string
+  phoneNumberId: string
+  businessAccountId: string | null
+  displayPhoneNumber: string | null
+  verifiedName?: string | null
+  qualityRating?: string | null
+  onboardedVia?: string
+  isDefault?: boolean
+  isActive: boolean
+  lastError?: string | null
   lastVerifiedAt: Date | null
 }
 
 /** Safe projection for the settings UI: never includes the access token. */
-export function toConfigView(config: {
-  domainId: string
-  phoneNumberId: string
-  businessAccountId: string | null
-  displayPhoneNumber: string | null
-  isActive: boolean
-  lastVerifiedAt: Date | null
-}): WhatsAppConfigView {
+export function toConfigView(config: ConfigRow): WhatsAppConfigView {
   return {
+    id: config.id,
     domainId: config.domainId,
     phoneNumberId: config.phoneNumberId,
     businessAccountId: config.businessAccountId,
     displayPhoneNumber: config.displayPhoneNumber,
+    verifiedName: config.verifiedName ?? null,
+    qualityRating: config.qualityRating ?? null,
+    onboardedVia: config.onboardedVia ?? 'MANUAL',
+    isDefault: config.isDefault ?? false,
     isActive: config.isActive,
+    lastError: config.lastError ?? null,
     lastVerifiedAt: config.lastVerifiedAt,
   }
 }
 
+/** Default first, then oldest: a stable order for lists and fallbacks. */
+const CONFIG_ORDER = [{ isDefault: 'desc' as const }, { createdAt: 'asc' as const }]
+
+/**
+ * The number used when no conversation decides it (notifications, legacy
+ * rooms): the default if active, else the oldest active number.
+ */
+export async function getDefaultWhatsAppConfig(domainId: string, activeOnly = true) {
+  return client.whatsAppConfig.findFirst({
+    where: { domainId, ...(activeOnly ? { isActive: true } : {}) },
+    orderBy: CONFIG_ORDER,
+  })
+}
+
 export async function getWhatsAppConfigView(domainId: string): Promise<WhatsAppConfigView | null> {
-  const config = await client.whatsAppConfig.findUnique({ where: { domainId } })
+  const config = await getDefaultWhatsAppConfig(domainId, false)
   return config ? toConfigView(config) : null
 }
 
-/** Server-only credential resolution. Returns null when the channel is unusable. */
-export async function getWhatsAppCredentials(domainId: string): Promise<WhatsAppCredentials | null> {
-  const config = await client.whatsAppConfig.findUnique({ where: { domainId } })
-  if (!config?.isActive || !config.phoneNumberId) return null
-  const accessToken = decryptSecret(domainId, config.accessTokenCiphertext)
+export async function listWhatsAppConfigViews(domainId: string): Promise<WhatsAppConfigView[]> {
+  const configs = await client.whatsAppConfig.findMany({ where: { domainId }, orderBy: CONFIG_ORDER })
+  return configs.map(toConfigView)
+}
+
+function toCredentials(config: {
+  domainId: string
+  isActive: boolean
+  phoneNumberId: string
+  businessAccountId: string | null
+  accessTokenCiphertext: string
+}): WhatsAppCredentials | null {
+  if (!config.isActive || !config.phoneNumberId) return null
+  const accessToken = decryptSecret(config.domainId, config.accessTokenCiphertext)
   if (!accessToken) return null
   return {
     phoneNumberId: config.phoneNumberId,
+    businessAccountId: config.businessAccountId,
     accessToken,
     graphVersion: getEnv().WHATSAPP_GRAPH_VERSION,
   }
+}
+
+/**
+ * Server-only credential resolution. With a config id, that number (it must
+ * belong to the domain); otherwise the domain's default number. Null when
+ * the number is unusable.
+ */
+export async function getWhatsAppCredentials(domainId: string, configId?: string | null): Promise<WhatsAppCredentials | null> {
+  const config = configId
+    ? await client.whatsAppConfig.findFirst({ where: { id: configId, domainId } })
+    : await getDefaultWhatsAppConfig(domainId)
+  return config ? toCredentials(config) : null
+}
+
+/**
+ * Credentials of the number a conversation belongs to, so replies leave
+ * from the number the customer wrote to. Rooms from before multi-number
+ * support fall back to the default number.
+ */
+export async function getRoomWhatsAppCredentials(roomId: string, domainId: string): Promise<WhatsAppCredentials | null> {
+  const room = await client.chatRoom.findFirst({
+    where: { id: roomId, domainId },
+    select: { channelRef: { select: { whatsAppConfig: true } } },
+  })
+  const config = room?.channelRef?.whatsAppConfig
+  if (config && config.domainId === domainId) return toCredentials(config)
+  return getWhatsAppCredentials(domainId)
 }
 
 export async function sendWhatsAppNotification(
@@ -97,6 +168,8 @@ export async function sendAgentWhatsAppReply(input: {
   content: string
   /** Rich content; defaults to `{ text: content }`. */
   outbound?: AgentOutbound
+  /** WABA that owns the template being sent, checked against the room's number. */
+  templateBusinessAccountId?: string
 }): Promise<{ accepted: boolean; error?: string; providerMessageId?: string }> {
   const room = await client.chatRoom.findFirst({
     where: { id: input.roomId, domainId: input.domainId, channel: 'WHATSAPP' },
@@ -120,8 +193,17 @@ export async function sendAgentWhatsAppReply(input: {
   // window; everything else needs a recent inbound message.
   if (!input.outbound?.template) assertServiceWindow(room.messages[0]?.createdAt)
 
-  const credentials = await getWhatsAppCredentials(input.domainId)
+  const credentials = await getRoomWhatsAppCredentials(input.roomId, input.domainId)
   if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
+  // A template belongs to one WhatsApp Business Account; only numbers of
+  // that account can send it.
+  if (
+    input.templateBusinessAccountId &&
+    credentials.businessAccountId &&
+    input.templateBusinessAccountId !== credentials.businessAccountId
+  ) {
+    throw new HttpError(409, 'TEMPLATE_WRONG_ACCOUNT')
+  }
 
   const result = await sendWhatsApp(credentials, { ...target, ...(input.outbound ?? { text: input.content }) })
   if (result.status === 'ACCEPTED') {
@@ -174,7 +256,7 @@ export async function sendAgentWhatsAppReaction(input: {
   const recipient = whatsAppRecipient(room.externalThreadId)
   if (!recipient) throw new HttpError(409, 'WHATSAPP_RECIPIENT_INVALID')
   assertServiceWindow(room.messages[0]?.createdAt)
-  const credentials = await getWhatsAppCredentials(input.domainId)
+  const credentials = await getRoomWhatsAppCredentials(input.roomId, input.domainId)
   if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
 
   const result = await sendWhatsApp(credentials, {

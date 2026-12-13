@@ -164,7 +164,7 @@ describe('WhatsApp templates (real PostgreSQL)', () => {
   })
 
   it('sends approved templates after the 24h window and refuses unapproved ones', async () => {
-    const { domain, owner } = await setup()
+    const { domain, owner, wabaId } = await setup()
     const customer = await seedCustomer({ domainId: domain.id, phone: `+${WA_ID}` })
     const room = await seedRoom({ id: uid(), domainId: domain.id, customerId: customer.id, status: 'LIVE', assignedToUserId: owner.id })
     await client.chatRoom.update({ where: { id: room.id }, data: { channel: 'WHATSAPP', externalThreadId: WA_ID } })
@@ -175,7 +175,7 @@ describe('WhatsApp templates (real PostgreSQL)', () => {
       client.whatsAppTemplate.create({
         data: {
           domainId: domain.id,
-          businessAccountId: '1',
+          businessAccountId: wabaId,
           metaTemplateId,
           name: 'visit_reminder',
           language: 'en_US',

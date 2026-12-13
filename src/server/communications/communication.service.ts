@@ -63,8 +63,10 @@ export async function enqueueBusinessNotifications(
   })
   if (!domain) return 0
   const whatsappReady = Boolean(
-    (await db.whatsAppConfig.findUnique({ where: { domainId: input.domainId }, select: { isActive: true } }))
-      ?.isActive
+    await db.whatsAppConfig.findFirst({
+      where: { domainId: input.domainId, isActive: true },
+      select: { id: true },
+    })
   )
 
   const suffix = input.occurrenceKey ?? input.leadId ?? input.roomId ?? 'unknown'
