@@ -14,6 +14,7 @@ import { DEFAULT_AVAILABILITY_RULES, emptyWeek, rulesFromWeek } from '@/lib/avai
 import type { AvailabilityPayload, WeekSchedule } from '@/lib/availability'
 import { ExceptionDatesSchema, SaveAvailabilitySchema } from '@/lib/availability-schema'
 import { HttpError } from '@/lib/errors'
+import { ensureOwnerWorkspace } from '@/server/workspaces'
 import crypto from 'crypto'
 
 const generatePublicKey = () => crypto.randomBytes(18).toString('hex')
@@ -31,7 +32,10 @@ export const onIntegrateDomain = async (
   const user = await currentUser()
   if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
-    const dbUser = await client.user.findUnique({ where: { clerkId: user.id }, select: { id: true } })
+    const dbUser = await client.user.findUnique({
+      where: { clerkId: user.id },
+      select: { id: true, fullname: true },
+    })
     if (!dbUser) return { ok: false, error: 'User not found', status: 400 }
 
     const domainExists = await client.domain.findFirst({
@@ -39,11 +43,23 @@ export const onIntegrateDomain = async (
     })
     if (domainExists) return { ok: false, error: 'Domain already exists', status: 400 }
 
-    const newDomain = await client.domain.create({
+    const publicKey = generatePublicKey()
+    const newDomain = await client.$transaction(async (tx) => {
+      const workspaceId = await ensureOwnerWorkspace(tx, dbUser)
+      return tx.domain.create({
       data: {
+        workspace: { connect: { id: workspaceId } },
+        channels: {
+          create: {
+            workspace: { connect: { id: workspaceId } },
+            type: 'WIDGET',
+            name: domain,
+            externalId: publicKey,
+          },
+        },
         name: domain,
         icon,
-        publicKey: generatePublicKey(),
+        publicKey,
         allowedOrigins: normalizeOrigins(allowedOrigins ?? []),
         timezone: timezone ?? 'UTC',
         members: { create: { userId: dbUser.id, role: 'OWNER' } },
@@ -61,6 +77,7 @@ export const onIntegrateDomain = async (
           ],
         },
       },
+      })
     })
     if (newDomain) return { ok: true, data: { message: 'Domain successfully added', domain: newDomain } }
     return { ok: false, error: 'Could not create domain', status: 400 }

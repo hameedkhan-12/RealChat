@@ -5,6 +5,7 @@ import { requireUser } from '@/lib/auth'
 import { client } from '@/lib/prisma'
 import { hashToken } from '@/lib/session'
 import { z } from 'zod'
+import { syncWorkspaceMember } from '@/server/workspaces'
 
 const AcceptInviteBody = z.object({
   token: z.string().trim().min(1).max(128),
@@ -41,6 +42,7 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
       const membership = await tx.domainMember.create({
         data: { domainId: invite.domainId, userId: user.id, role: invite.role },
       })
+      await syncWorkspaceMember(tx, { domainId: invite.domainId, userId: user.id, role: invite.role })
       const updated = await tx.domainInvite.update({
         where: { id: invite.id },
         data: { acceptedAt: new Date() },

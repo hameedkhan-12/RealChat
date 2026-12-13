@@ -27,9 +27,22 @@ export function uid(): string {
 
 export async function seedDomain(input?: { id?: string; name?: string; publicKey?: string }): Promise<SeedDomain> {
   const id = input?.id ?? uid()
+  const workspaceId = uid()
+  const publicKey = input?.publicKey ?? uid()
+  const name = input?.name ?? 'Test Domain'
   const domain = await client.domain.create({
-    data: { id, name: input?.name ?? 'Test Domain', publicKey: input?.publicKey ?? uid() },
+    data: {
+      id,
+      name,
+      publicKey,
+      workspace: { create: { id: workspaceId, name: `${name} workspace`, slug: `ws-${workspaceId}` } },
+      channels: {
+        create: { workspace: { connect: { id: workspaceId } }, type: 'WIDGET', name, externalId: publicKey },
+      },
+    },
   })
+  // Pushed before the domain so the reverse-order cleanup deletes it last.
+  created.push({ model: 'workspace', where: { id: workspaceId } })
   created.push({ model: 'domain', where: { id } })
   return { id: domain.id, name: domain.name, publicKey: domain.publicKey }
 }

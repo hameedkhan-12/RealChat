@@ -7,6 +7,41 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+/**
+ * Workspace-level role. Mirrors DomainMemberRole while domains are migrated;
+ * ADMIN and VIEWER become assignable once workspace-level settings ship.
+ */
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  AGENT
+  VIEWER
+}
+
+enum WorkspaceStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+/**
+ * A customer-facing entry point. A WIDGET channel is backed by a Domain and a
+ * WHATSAPP channel by a WhatsAppConfig until those tables are folded in.
+ */
+enum ChannelType {
+  WIDGET
+  WHATSAPP
+}
+
+/**
+ * How an external identity was issued. WhatsApp can send a BSUID (business-
+ * scoped user id) instead of wa_id when the user has a username.
+ */
+enum ContactIdentityKind {
+  WIDGET_VISITOR
+  WA_ID
+  WA_BSUID
+}
+
 enum DomainMemberRole {
   OWNER
   AGENT
@@ -98,7 +133,9 @@ enum LeadQualificationStatus {
   CLOSED
 }
 
-/** Sales pipeline stage. Qualification status is intentionally separate. */
+/**
+ * Sales pipeline stage. Qualification status is intentionally separate.
+ */
 enum LeadStatus {
   NEW
   CONTACTED
@@ -126,7 +163,9 @@ enum LeadActivityType {
   FOLLOW_UP_CANCELLED
 }
 
-/** Delivery channel for an outbound notification or conversation. */
+/**
+ * Delivery channel for an outbound notification or conversation.
+ */
 enum CommunicationChannel {
   EMAIL
   WHATSAPP
@@ -153,7 +192,9 @@ enum CommunicationDeliveryStatus {
   FAILED
 }
 
-/** A website widget conversation and a WhatsApp thread are different channels. */
+/**
+ * A website widget conversation and a WhatsApp thread are different channels.
+ */
 enum ConversationChannel {
   WIDGET
   WHATSAPP
@@ -187,6 +228,93 @@ enum LeadConversionEventType {
   LEAD_LOST
 }
 
+/**
+ * Billing and tenancy root. A workspace owns any number of channels (website
+ * domains, WhatsApp numbers) and its members work all of them from one inbox.
+ */
+model Workspace {
+  id         String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  slug       String          @unique
+  status     WorkspaceStatus @default(ACTIVE)
+  /**
+   * Set when the workspace is linked to a Clerk Organization.
+   */
+  clerkOrgId String?         @unique
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  members           WorkspaceMember[]
+  domains           Domain[]
+  channels          Channel[]
+  contactIdentities ContactIdentity[]
+}
+
+model WorkspaceMember {
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String        @db.Uuid
+  userId      String        @db.Uuid
+  role        WorkspaceRole
+  createdAt   DateTime      @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+}
+
+/**
+ * One customer-facing channel of a workspace. `externalId` is the provider's
+ * routing key: the Domain public key for WIDGET, the phone number id for
+ * WHATSAPP. Unique per type so an inbound event maps to exactly one channel.
+ */
+model Channel {
+  id               String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId      String      @db.Uuid
+  type             ChannelType
+  name             String
+  externalId       String
+  isActive         Boolean     @default(true)
+  domainId         String      @db.Uuid
+  whatsAppConfigId String?     @unique @db.Uuid
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  domain         Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  whatsAppConfig WhatsAppConfig? @relation(fields: [whatsAppConfigId], references: [id], onDelete: Cascade)
+  chatRooms      ChatRoom[]
+
+  @@unique([type, externalId])
+  @@unique([domainId, type])
+  @@index([workspaceId, type])
+}
+
+/**
+ * Exact external identity of a contact on one channel type. Replaces phone
+ * matching for routing: lookups are a unique-index hit, and a WhatsApp user
+ * who shares no phone number (BSUID only) still resolves to one contact.
+ */
+model ContactIdentity {
+  id          String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String              @db.Uuid
+  domainId    String              @db.Uuid
+  customerId  String              @db.Uuid
+  channelType ChannelType
+  kind        ContactIdentityKind
+  externalId  String
+  createdAt   DateTime            @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  domain    Domain    @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  customer  Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([domainId, kind, externalId])
+  @@index([customerId])
+  @@index([workspaceId, kind, externalId])
+}
+
 model User {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   fullname  String
@@ -197,26 +325,28 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  memberships      DomainMember[]
-  assignedRooms    ChatRoom[]     @relation("AssignedAgent")
-  assignedBookings Booking[]      @relation("AssignedBookingAgent")
-  sentMessages     ChatMessage[]  @relation("AgentMessages")
+  memberships               DomainMember[]
+  workspaceMemberships      WorkspaceMember[]
+  assignedRooms             ChatRoom[]          @relation("AssignedAgent")
+  assignedBookings          Booking[]           @relation("AssignedBookingAgent")
+  sentMessages              ChatMessage[]       @relation("AgentMessages")
   updatedLeadQualifications LeadQualification[]
-  assignedLeads    Lead[]         @relation("AssignedLeads")
-  assignedFollowUps LeadFollowUp[] @relation("AssignedFollowUps")
-  leadStageChanges LeadStageHistory[] @relation("LeadStageChanges")
-  leadActivities   LeadActivity[] @relation("LeadActivities")
+  assignedLeads             Lead[]              @relation("AssignedLeads")
+  assignedFollowUps         LeadFollowUp[]      @relation("AssignedFollowUps")
+  leadStageChanges          LeadStageHistory[]  @relation("LeadStageChanges")
+  leadActivities            LeadActivity[]      @relation("LeadActivities")
 }
 
 model Domain {
-  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name               String
-  icon               String?
-  publicKey          String   @unique
-  allowedOrigins     String[] @default([])
-  timezone           String   @default("UTC")
-  defaultLocale      String   @default("en")
-  notificationEmails String[] @default([])
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId             String   @db.Uuid
+  name                    String
+  icon                    String?
+  publicKey               String   @unique
+  allowedOrigins          String[] @default([])
+  timezone                String   @default("UTC")
+  defaultLocale           String   @default("en")
+  notificationEmails      String[] @default([])
   // Transactional notification preferences. Defaults are explicit and keep the
   // existing behaviour (lead/assignment/reminder email on, visitor confirmation
   // off). A disabled preference never blocks a business operation.
@@ -227,40 +357,44 @@ model Domain {
   sendVisitorConfirmation Boolean  @default(false)
   // Agent phone numbers (E.164 digits) that receive WhatsApp lead alerts.
   whatsappLeadRecipients  String[] @default([])
-  slotMinutes        Int      @default(30)
-  bufferMinutes      Int      @default(0)
-  minNoticeHours     Int      @default(2)
-  maxDaysAhead       Int      @default(30)
+  slotMinutes             Int      @default(30)
+  bufferMinutes           Int      @default(0)
+  minNoticeHours          Int      @default(2)
+  maxDaysAhead            Int      @default(30)
   // CHANGED: false until an owner saves a schedule. While false, the engine falls
   // back to default business hours; once true, an empty rule set means "closed".
-  availabilityConfigured Boolean @default(false)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  availabilityConfigured  Boolean  @default(false)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
 
-  members            DomainMember[]
-  chatBot            ChatBot?
-  flowSteps          FlowStep[]
-  customers          Customer[]
-  chatRooms          ChatRoom[]
-  bookings           Booking[]
-  availabilityRules  AvailabilityRule[]
-  availabilityExceptions AvailabilityException[]
-  invites            DomainInvite[]
-  helpdesk           HelpDesk[]
-  filterQuestions    FilterQuestions[]
-  knowledgeItems     KnowledgeItem[]
-  realEstateProjects RealEstateProject[]
-  leadQualifications LeadQualification[]
-  leads              Lead[]
-  leadStageHistory   LeadStageHistory[]
-  leadFollowUps      LeadFollowUp[]
-  leadActivities     LeadActivity[]
-  leadAttributions   LeadAttribution[]
-  leadConversionEvents LeadConversionEvent[]
+  workspace               Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  members                 DomainMember[]
+  channels                Channel[]
+  contactIdentities       ContactIdentity[]
+  chatBot                 ChatBot?
+  flowSteps               FlowStep[]
+  customers               Customer[]
+  chatRooms               ChatRoom[]
+  bookings                Booking[]
+  availabilityRules       AvailabilityRule[]
+  availabilityExceptions  AvailabilityException[]
+  invites                 DomainInvite[]
+  helpdesk                HelpDesk[]
+  filterQuestions         FilterQuestions[]
+  knowledgeItems          KnowledgeItem[]
+  realEstateProjects      RealEstateProject[]
+  leadQualifications      LeadQualification[]
+  leads                   Lead[]
+  leadStageHistory        LeadStageHistory[]
+  leadFollowUps           LeadFollowUp[]
+  leadActivities          LeadActivity[]
+  leadAttributions        LeadAttribution[]
+  leadConversionEvents    LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
-  whatsAppConfig     WhatsAppConfig?
+  whatsAppConfig          WhatsAppConfig?
 
   @@index([publicKey])
+  @@index([workspaceId])
 }
 
 model DomainMember {
@@ -302,19 +436,19 @@ model ChatBot {
 }
 
 model FlowStep {
-  id        String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId  String          @db.Uuid
-  position  Int
-  key       String
-  type      FlowStepType
-  prompt    String
-  options   Json?
-  required  Boolean         @default(true)
-  mapsTo    FlowStepMapsTo  @default(NONE)
+  id                 String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId           String                     @db.Uuid
+  position           Int
+  key                String
+  type               FlowStepType
+  prompt             String
+  options            Json?
+  required           Boolean                    @default(true)
+  mapsTo             FlowStepMapsTo             @default(NONE)
   qualificationField FlowStepQualificationField @default(NONE)
-  isActive  Boolean         @default(true)
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
+  isActive           Boolean                    @default(true)
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 
@@ -323,20 +457,21 @@ model FlowStep {
 }
 
 model Customer {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId  String   @db.Uuid
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String    @db.Uuid
   email     String?
   name      String?
   phone     String?
   consentAt DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
 
-  domain    Domain              @relation(fields: [domainId], references: [id], onDelete: Cascade)
-  chatRooms ChatRoom[]
-  questions CustomerResponses[]
-  bookings  Booking[]
-  leads     Lead[]
+  domain     Domain              @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  chatRooms  ChatRoom[]
+  questions  CustomerResponses[]
+  bookings   Booking[]
+  leads      Lead[]
+  identities ContactIdentity[]
 
   @@index([domainId])
   @@index([domainId, email])
@@ -347,74 +482,87 @@ model CustomerResponses {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   roomId     String   @db.Uuid
   customerId String   @db.Uuid
-  stepKey    String                                   // REQUIRED
+  stepKey    String // REQUIRED
   question   String
   answered   String?
   createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt                       // NEW
+  updatedAt  DateTime @updatedAt // NEW
   customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  room       ChatRoom   @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  @@unique([roomId, stepKey])                      // NEW: compound constraint for idempotent upsert
+  room       ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, stepKey]) // NEW: compound constraint for idempotent upsert
   @@index([customerId])
   @@index([roomId])
   @@index([roomId, createdAt])
 }
 
 model ChatRoom {
-  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId         String         @db.Uuid
-  customerId         String         @db.Uuid                       // now REQUIRED
+  id                     String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId               String              @db.Uuid
+  customerId             String              @db.Uuid // now REQUIRED
   // Optional project this conversation is qualified against. Set only from a
   // validated, active project in the same domain.
-  projectId          String?        @db.Uuid
-  status             ChatRoomStatus @default(BOT)
+  projectId              String?             @db.Uuid
+  status                 ChatRoomStatus      @default(BOT)
   // Channel identity is explicit. Widget rooms keep the default; a WhatsApp
   // thread is a separate conversation row for the same customer, never silently
   // merged with a website conversation.
-  channel            ConversationChannel @default(WIDGET)
-  /** WhatsApp wa_id / phone digits for a WHATSAPP room. Null for widget rooms. */
-  externalThreadId   String?
-  currentStepKey     String?
-  sessionTokenHash   String?        @unique                        // now UNIQUE
+  channel                ConversationChannel @default(WIDGET)
+  /**
+   * The workspace channel this conversation arrived on. Backfilled for
+   * existing rooms; required once every writer sets it.
+   */
+  channelId              String?             @db.Uuid
+  /**
+   * WhatsApp wa_id / phone digits for a WHATSAPP room. Null for widget rooms.
+   */
+  externalThreadId       String?
+  currentStepKey         String?
+  sessionTokenHash       String?             @unique // now UNIQUE
   // AES-256-GCM encrypted copy of the token, used only to return the exact
   // same token on idempotent retries. The hash above remains the lookup key.
   sessionTokenCiphertext String?
-  idempotencyKey     String?
-  assignedToUserId   String?        @db.Uuid
-  consentAt          DateTime?
-  locale             String?
-  pageUrl            String?
-  utm                Json?
+  idempotencyKey         String?
+  assignedToUserId       String?             @db.Uuid
+  consentAt              DateTime?
+  locale                 String?
+  pageUrl                String?
+  utm                    Json?
   // Normalized first-touch capture. `pageUrl`/`utm` above are kept as the raw
   // browser-provided values for backward compatibility; these columns make the
   // acquisition context queryable and privacy-bounded (host name, path only).
-  referrer           String?
-  gclid              String?
-  fbclid             String?
-  landingPath        String?
+  referrer               String?
+  gclid                  String?
+  fbclid                 String?
+  landingPath            String?
   // Latest meaningful touch on this same restored session. Set only when the
   // new visit actually carries acquisition data, so a direct revisit cannot
   // erase a known campaign. Null means "last touch is still the first touch".
-  lastTouch          Json?
-  flowCompletedAt    DateTime?                                      // NEW
-  leadNotifiedAt     DateTime?                                      // NEW (send the lead email once)
-  handoffRequestedAt DateTime?                                      // NEW
-  waitingEscalatedAt DateTime?                                      // NEW
-  lastActivityAt     DateTime       @default(now())
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  lastTouch              Json?
+  flowCompletedAt        DateTime? // NEW
+  leadNotifiedAt         DateTime? // NEW (send the lead email once)
+  handoffRequestedAt     DateTime? // NEW
+  waitingEscalatedAt     DateTime? // NEW
+  lastActivityAt         DateTime            @default(now())
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
 
-  domain     Domain        @relation(fields: [domainId], references: [id], onDelete: Cascade)
-  customer   Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)  // Cascade now
-  project    RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  assignedTo User?         @relation("AssignedAgent", fields: [assignedToUserId], references: [id], onDelete: SetNull)
-  messages   ChatMessage[]
-  responses  CustomerResponses[]
-  qualification LeadQualification?
-  lead       Lead?
-  leadConversionEvents LeadConversionEvent[]
+  domain                  Domain                  @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  channelRef              Channel?                @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  customer                Customer                @relation(fields: [customerId], references: [id], onDelete: Cascade) // Cascade now
+  project                 RealEstateProject?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  assignedTo              User?                   @relation("AssignedAgent", fields: [assignedToUserId], references: [id], onDelete: SetNull)
+  messages                ChatMessage[]
+  responses               CustomerResponses[]
+  qualification           LeadQualification?
+  lead                    Lead?
+  leadConversionEvents    LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
 
+  @@unique([domainId, idempotencyKey])
+  // One WhatsApp thread per (domain, phone). Widget rooms have a null
+  // externalThreadId, and PostgreSQL allows many nulls in a unique index.
+  @@unique([domainId, channel, externalThreadId])
   @@index([domainId])
   @@index([customerId])
   @@index([domainId, projectId])
@@ -427,29 +575,26 @@ model ChatRoom {
   @@index([domainId, landingPath])
   @@index([domainId, createdAt])
   @@index([domainId, channel, lastActivityAt])
-  @@unique([domainId, idempotencyKey])
-  // One WhatsApp thread per (domain, phone). Widget rooms have a null
-  // externalThreadId, and PostgreSQL allows many nulls in a unique index.
-  @@unique([domainId, channel, externalThreadId])
+  @@index([channelId, lastActivityAt])
 }
 
 model ChatMessage {
-  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  chatRoomId   String     @db.Uuid
-  message      String
-  senderType   SenderType @default(VISITOR)
-  kind         String?
-  metadata     Json?
-  senderUserId String?    @db.Uuid
-  idempotencyKey String?
+  id                String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  chatRoomId        String                 @db.Uuid
+  message           String
+  senderType        SenderType             @default(VISITOR)
+  kind              String?
+  metadata          Json?
+  senderUserId      String?                @db.Uuid
+  idempotencyKey    String?
   // WhatsApp provider state. Null for widget messages. `SENT` is provider
   // acceptance; delivery/read states arrive later through the webhook.
-  deliveryStatus MessageDeliveryStatus?
+  deliveryStatus    MessageDeliveryStatus?
   providerMessageId String?
-  deliveryError String?
-  seen         Boolean    @default(false)
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  deliveryError     String?
+  seen              Boolean                @default(false)
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
 
   chatRoom   ChatRoom @relation(fields: [chatRoomId], references: [id], onDelete: Cascade)
   senderUser User?    @relation("AgentMessages", fields: [senderUserId], references: [id], onDelete: SetNull)
@@ -460,24 +605,24 @@ model ChatMessage {
 }
 
 model Booking {
-  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId         String        @db.Uuid
-  customerId       String?       @db.Uuid
-  assignedToUserId String?       @db.Uuid
-  startsAt         DateTime
-  endsAt           DateTime
-  status           BookingStatus @default(CONFIRMED)
-  manageTokenHash  String?
-  email            String?
-  name             String?
-  phone            String?                                  // NEW
-  notes            String?
-  visitorTimezone  String?                                  // NEW (IANA name, for emails)
-  cancelledAt      DateTime?                                // NEW
-  reminder24hSentAt DateTime?                                // NEW
-  reminder1hSentAt  DateTime?                                // NEW
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId          String        @db.Uuid
+  customerId        String?       @db.Uuid
+  assignedToUserId  String?       @db.Uuid
+  startsAt          DateTime
+  endsAt            DateTime
+  status            BookingStatus @default(CONFIRMED)
+  manageTokenHash   String?
+  email             String?
+  name              String?
+  phone             String? // NEW
+  notes             String?
+  visitorTimezone   String? // NEW (IANA name, for emails)
+  cancelledAt       DateTime? // NEW
+  reminder24hSentAt DateTime? // NEW
+  reminder1hSentAt  DateTime? // NEW
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
 
   domain     Domain    @relation(fields: [domainId], references: [id], onDelete: Cascade)
   customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
@@ -514,10 +659,10 @@ model AvailabilityException {
 }
 
 model HelpDesk {
-  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   question String
   answer   String
-  domainId String  @db.Uuid
+  domainId String @db.Uuid
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 
@@ -565,14 +710,14 @@ model KnowledgeItem {
  * payment plans, deposits or allocations here.
  */
 model RealEstateProject {
-  id          String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId    String                 @db.Uuid
+  id          String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId    String                  @db.Uuid
   name        String
   slug        String
-  type        RealEstateProjectType  @default(RESIDENTIAL)
+  type        RealEstateProjectType   @default(RESIDENTIAL)
   status      RealEstateProjectStatus @default(DRAFT)
   // Active + public is the only combination exposed to the widget.
-  isPublic    Boolean                @default(true)
+  isPublic    Boolean                 @default(true)
   city        String?
   location    String?
   description String?
@@ -580,14 +725,14 @@ model RealEstateProject {
   currency    String?
   // Alternate names (including Urdu and Roman Urdu) used only to resolve a
   // visitor's project selection inside this domain.
-  aliases     String[]               @default([])
-  createdAt   DateTime               @default(now())
-  updatedAt   DateTime               @updatedAt
+  aliases     String[]                @default([])
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
 
-  domain         Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
-  knowledgeItems KnowledgeItem[]
-  chatRooms      ChatRoom[]
-  leads          Lead[]
+  domain           Domain                @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  knowledgeItems   KnowledgeItem[]
+  chatRooms        ChatRoom[]
+  leads            Lead[]
   conversionEvents LeadConversionEvent[]
 
   @@unique([domainId, slug])
@@ -651,11 +796,11 @@ model Lead {
   project    RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
   assignedTo User?              @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)
 
-  stageHistory LeadStageHistory[]
-  followUps    LeadFollowUp[]
-  activities   LeadActivity[]
-  attribution  LeadAttribution?
-  conversionEvents LeadConversionEvent[]
+  stageHistory            LeadStageHistory[]
+  followUps               LeadFollowUp[]
+  activities              LeadActivity[]
+  attribution             LeadAttribution?
+  conversionEvents        LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
 
   @@index([domainId, status])
@@ -665,16 +810,18 @@ model Lead {
   @@index([customerId])
 }
 
-/** Immutable record of an actual pipeline transition. */
+/**
+ * Immutable record of an actual pipeline transition.
+ */
 model LeadStageHistory {
-  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  leadId      String     @db.Uuid
-  domainId    String     @db.Uuid
+  id          String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  leadId      String      @db.Uuid
+  domainId    String      @db.Uuid
   fromStatus  LeadStatus?
   toStatus    LeadStatus
-  changedById String?    @db.Uuid
+  changedById String?     @db.Uuid
   note        String?
-  createdAt   DateTime   @default(now())
+  createdAt   DateTime    @default(now())
 
   lead      Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
   domain    Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
@@ -684,24 +831,26 @@ model LeadStageHistory {
   @@index([domainId, createdAt])
 }
 
-/** A single, non-recurring sales follow-up task. */
+/**
+ * A single, non-recurring sales follow-up task.
+ */
 model LeadFollowUp {
-  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId         String         @db.Uuid
-  leadId           String         @db.Uuid
-  assignedToUserId String         @db.Uuid
-  title            String
-  description      String?
-  dueAt            DateTime
-  status           FollowUpStatus @default(PENDING)
-  completedAt      DateTime?
+  id                 String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId           String         @db.Uuid
+  leadId             String         @db.Uuid
+  assignedToUserId   String         @db.Uuid
+  title              String
+  description        String?
+  dueAt              DateTime
+  status             FollowUpStatus @default(PENDING)
+  completedAt        DateTime?
   // Reminder idempotency: a claim is taken atomically before sending; the final
   // sent marker is written only after the mail provider accepts the message.
   reminderSentAt     DateTime?
   reminderClaimedAt  DateTime?
   reminderClaimToken String?
-  createdAt        DateTime       @default(now())
-  updatedAt        DateTime       @updatedAt
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
 
   domain     Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
   lead       Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
@@ -788,15 +937,15 @@ model LeadAttribution {
  * request is retried or two writers race.
  */
 model LeadConversionEvent {
-  id          String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId    String                  @db.Uuid
-  leadId      String?                 @db.Uuid
-  roomId      String?                 @db.Uuid
-  projectId   String?                 @db.Uuid
-  eventType   LeadConversionEventType
-  occurredAt  DateTime                @default(now())
-  dedupeKey   String                  @unique
-  createdAt   DateTime                @default(now())
+  id         String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId   String                  @db.Uuid
+  leadId     String?                 @db.Uuid
+  roomId     String?                 @db.Uuid
+  projectId  String?                 @db.Uuid
+  eventType  LeadConversionEventType
+  occurredAt DateTime                @default(now())
+  dedupeKey  String                  @unique
+  createdAt  DateTime                @default(now())
 
   domain  Domain             @relation(fields: [domainId], references: [id], onDelete: Cascade)
   lead    Lead?              @relation(fields: [leadId], references: [id], onDelete: Cascade)
@@ -813,34 +962,33 @@ model LeadConversionEvent {
  * Database-backed outbound notification delivery. Business operations create a
  * row in the same transaction as the event; a separate cron worker claims and
  * sends it. Provider acceptance (`SENT`) is not proof of final delivery.
- *
  * Content is intentionally not stored: `templateKey` + the linked lead/room is
  * enough to render the message at send time, which avoids retaining extra
  * personal data.
  */
 model CommunicationDelivery {
-  id         String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId   String                      @db.Uuid
-  channel    CommunicationChannel
-  eventType  CommunicationEventType
-  recipient  String
-  templateKey String
-  status     CommunicationDeliveryStatus @default(PENDING)
+  id                String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId          String                      @db.Uuid
+  channel           CommunicationChannel
+  eventType         CommunicationEventType
+  recipient         String
+  templateKey       String
+  status            CommunicationDeliveryStatus @default(PENDING)
   providerMessageId String?
-  attempts   Int                         @default(0)
-  nextAttemptAt DateTime?
-  sentAt     DateTime?
-  lastError  String?
+  attempts          Int                         @default(0)
+  nextAttemptAt     DateTime?
+  sentAt            DateTime?
+  lastError         String?
   // Stable key for one real business occurrence, so retried requests and
   // concurrent writers cannot enqueue the same notification twice.
-  idempotencyKey String                  @unique
-  leadId     String?                     @db.Uuid
-  roomId     String?                     @db.Uuid
+  idempotencyKey    String                      @unique
+  leadId            String?                     @db.Uuid
+  roomId            String?                     @db.Uuid
   // Small, non-sensitive references (e.g. followUpId, assignedByUserId) used
   // to rebuild the template at send time.
-  metadata   Json?
-  createdAt  DateTime                    @default(now())
-  updatedAt  DateTime                    @updatedAt
+  metadata          Json?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
 
   domain Domain    @relation(fields: [domainId], references: [id], onDelete: Cascade)
   lead   Lead?     @relation(fields: [leadId], references: [id], onDelete: Cascade)
@@ -859,18 +1007,19 @@ model CommunicationDelivery {
  * action or included in a client bundle.
  */
 model WhatsAppConfig {
-  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId              String   @unique @db.Uuid
-  phoneNumberId         String   @unique
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId              String    @unique @db.Uuid
+  phoneNumberId         String    @unique
   businessAccountId     String?
   displayPhoneNumber    String?
   accessTokenCiphertext String
-  isActive              Boolean  @default(false)
+  isActive              Boolean   @default(false)
   lastVerifiedAt        DateTime?
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
-  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  domain  Domain   @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  channel Channel?
 
   @@index([domainId])
 }

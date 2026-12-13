@@ -1,6 +1,7 @@
 'use server'
 
 import { z } from 'zod'
+import type { Prisma } from '@prisma/client'
 import { client } from '@/lib/prisma'
 import { action } from '@/lib/action'
 import { requireDomainAccess, requireResourceAccess } from '@/lib/auth'
@@ -83,7 +84,8 @@ export const onSaveWhatsAppConfig = async (domainId: string, input: WhatsAppConf
     await requireDomainAccess(domainId, 'OWNER')
     const parsed = WhatsAppConfigSchema.parse(input)
     const ciphertext = encryptSecret(domainId, parsed.accessToken)
-    const config = await client.whatsAppConfig.upsert({
+    const config = await client.$transaction(async (tx) => {
+      const saved = await tx.whatsAppConfig.upsert({
       where: { domainId },
       create: {
         domainId,
@@ -101,15 +103,42 @@ export const onSaveWhatsAppConfig = async (domainId: string, input: WhatsAppConf
         isActive: true,
       },
       select: {
+        id: true,
         domainId: true,
         phoneNumberId: true,
         businessAccountId: true,
         displayPhoneNumber: true,
         isActive: true,
         lastVerifiedAt: true,
+        domain: { select: { workspaceId: true } },
       },
+      })
+      await syncWhatsAppChannel(tx, saved)
+      return saved
     })
     return toConfigView(config)
+  })
+}
+
+/** Keeps the workspace's WHATSAPP channel in step with the domain's config. */
+async function syncWhatsAppChannel(tx: Prisma.TransactionClient, config: {
+  id: string
+  domainId: string
+  phoneNumberId: string
+  displayPhoneNumber: string | null
+  isActive: boolean
+  domain: { workspaceId: string }
+}) {
+  const data = {
+    name: config.displayPhoneNumber ?? config.phoneNumberId,
+    externalId: config.phoneNumberId,
+    isActive: config.isActive,
+    whatsAppConfigId: config.id,
+  }
+  await tx.channel.upsert({
+    where: { domainId_type: { domainId: config.domainId, type: 'WHATSAPP' } },
+    create: { ...data, workspaceId: config.domain.workspaceId, domainId: config.domainId, type: 'WHATSAPP' },
+    update: data,
   })
 }
 
@@ -118,7 +147,7 @@ export const onDisableWhatsApp = async (domainId: string) => {
     await requireDomainAccess(domainId, 'OWNER')
     const config = await client.whatsAppConfig.update({
       where: { domainId },
-      data: { isActive: false },
+      data: { isActive: false, channel: { update: { isActive: false } } },
       select: {
         domainId: true,
         phoneNumberId: true,
