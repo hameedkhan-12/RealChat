@@ -82,13 +82,21 @@ const AgentMessageBody = z
   })
   .refine((b) => b.content || b.whatsapp, { message: 'content or whatsapp is required' })
 
-type Rich = { text: string; content: MessageContent; outbound: AgentOutbound }
+type Rich = { text: string; content: MessageContent; outbound: AgentOutbound; templateBusinessAccountId?: string }
 
 async function toRich(domainId: string, input: z.infer<typeof WhatsAppContent>, caption?: string): Promise<Rich> {
   if (input.type === 'template') {
     const template = await client.whatsAppTemplate.findFirst({
       where: { id: input.templateId, domainId },
-      select: { id: true, name: true, language: true, status: true, parameterFormat: true, components: true },
+      select: {
+        id: true,
+        name: true,
+        language: true,
+        status: true,
+        parameterFormat: true,
+        components: true,
+        businessAccountId: true,
+      },
     })
     if (!template) throw new HttpError(404, 'TEMPLATE_NOT_FOUND')
     if (template.status !== 'APPROVED') throw new HttpError(409, 'TEMPLATE_NOT_APPROVED')
@@ -102,6 +110,7 @@ async function toRich(domainId: string, input: z.infer<typeof WhatsAppContent>, 
         template: { id: template.id, name: template.name, language: template.language },
       },
       outbound: { template: { name: template.name, languageCode: template.language, components: built.components } },
+      templateBusinessAccountId: template.businessAccountId,
     }
   }
   if (input.type === 'interactive') {
@@ -173,6 +182,7 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
       messageId: message.id,
       content: text,
       outbound: { ...(rich?.outbound ?? { text }), contextMessageId },
+      templateBusinessAccountId: rich?.templateBusinessAccountId,
     })
     if (!sent.accepted) {
       return NextResponse.json(

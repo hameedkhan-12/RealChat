@@ -4,7 +4,7 @@ import { handle, HttpError } from '@/lib/http'
 import { requireResourceAccess } from '@/lib/auth'
 import { rateLimit } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
-import { getWhatsAppCredentials } from '@/server/communications/whatsapp/whatsapp.service'
+import { getRoomWhatsAppCredentials } from '@/server/communications/whatsapp/whatsapp.service'
 import {
   getMediaInfo,
   isMetaMediaId,
@@ -41,7 +41,7 @@ export const GET = handle(
     })
     if (!owned) throw new HttpError(404, 'MEDIA_NOT_FOUND')
 
-    const credentials = await getWhatsAppCredentials(domainId)
+    const credentials = await getRoomWhatsAppCredentials(query.data.roomId, domainId)
     if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
 
     try {

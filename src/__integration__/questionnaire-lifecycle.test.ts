@@ -28,7 +28,7 @@ vi.mock('@/lib/prisma', () => ({
     domain: {
       findUnique: vi.fn(async () => ({ notificationEmails: [], notifyNewLeadEmail: true })),
     },
-    whatsAppConfig: { findUnique: vi.fn(async () => null) },
+    whatsAppConfig: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
     communicationDelivery: { createMany: vi.fn(async () => ({ count: 0 })) },
     $queryRaw: vi.fn(async () => [
       {

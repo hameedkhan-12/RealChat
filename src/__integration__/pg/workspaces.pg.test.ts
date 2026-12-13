@@ -83,8 +83,8 @@ describe('workspaces and channels', () => {
       accessToken: 'EAAGk2longlivedtesttoken123456',
     })
     expect(saved.ok).toBe(true)
-    const channel = await client.channel.findUniqueOrThrow({
-      where: { domainId_type: { domainId: domain.id, type: 'WHATSAPP' } },
+    const channel = await client.channel.findFirstOrThrow({
+      where: { domainId: domain.id, type: 'WHATSAPP' },
     })
     expect(channel).toMatchObject({ externalId: phoneNumberId, isActive: true, name: '+14155550100' })
 

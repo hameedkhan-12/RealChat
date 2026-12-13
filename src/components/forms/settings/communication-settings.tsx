@@ -3,9 +3,9 @@
 import { useState } from 'react'
 import {
   onSaveWhatsAppConfig,
-  onDisableWhatsApp,
   onUpdateNotificationSettings,
 } from '@/actions/communications'
+import { WhatsAppNumbers } from './whatsapp-numbers'
 
 type NotificationValues = {
   notificationEmails: string[]
@@ -83,14 +83,6 @@ export function CommunicationSettings({ domainId, role, notifications, whatsapp 
     })
     setMessage(res?.ok ? 'WhatsApp configured and enabled.' : (res as any)?.error || 'Could not save')
     if (res?.ok) setWa((prev) => ({ ...prev, accessToken: '' }))
-    setBusy(null)
-  }
-
-  const disableWhatsApp = async () => {
-    setBusy('whatsapp')
-    setMessage(null)
-    const res = await onDisableWhatsApp(domainId)
-    setMessage(res?.ok ? 'WhatsApp disabled.' : (res as any)?.error || 'Could not disable')
     setBusy(null)
   }
 
@@ -174,8 +166,12 @@ export function CommunicationSettings({ domainId, role, notifications, whatsapp 
             Official Meta Cloud API only. The access token is encrypted at rest and is never shown
             again. Requires an approved Meta app, business account and message templates.
           </p>
+          <div className="mt-4">
+            <WhatsAppNumbers domainId={domainId} />
+          </div>
+          <h4 className="mt-6 font-semibold text-sm">Add a number manually</h4>
           <p className="text-xs text-muted-foreground mt-1">
-            Current status: {whatsapp?.isActive ? 'Active' : 'Not configured'} · Phone number ID:{' '}
+            For numbers you manage in Meta Business settings with a system user token. Default number:{' '}
             {whatsapp?.phoneNumberId || '—'}
           </p>
           <div className="grid gap-3 md:grid-cols-2 mt-4">
@@ -222,18 +218,8 @@ export function CommunicationSettings({ domainId, role, notifications, whatsapp 
               disabled={busy === 'whatsapp' || !wa.phoneNumberId || !wa.accessToken.trim()}
               className="rounded border bg-foreground px-3 py-2 text-sm text-background disabled:opacity-50"
             >
-              {busy === 'whatsapp' ? 'Saving…' : 'Save and enable WhatsApp'}
+              {busy === 'whatsapp' ? 'Saving…' : 'Save and enable number'}
             </button>
-            {whatsapp?.isActive && (
-              <button
-                type="button"
-                onClick={disableWhatsApp}
-                disabled={busy === 'whatsapp'}
-                className="rounded border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50"
-              >
-                Disable
-              </button>
-            )}
           </div>
         </div>
       )}

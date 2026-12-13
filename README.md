@@ -161,6 +161,7 @@ docs/
 - [Phase reports](docs/reports/) — Hardening and feature reports (P0.x, P1.x, R0 to R5.2)
 - [Tenant isolation](docs/TENANT_ISOLATION.md) — Application-level scoping and the staged Postgres RLS rollout
 - [Background jobs](docs/BACKGROUND_JOBS.md) — Postgres job queue, worker process and the WhatsApp inbound path
+- [Connecting WhatsApp numbers](docs/WHATSAPP_ONBOARDING.md) — Several numbers per domain and Embedded Signup v4
 - [Security](SECURITY.md) — Authentication, authorization, tenant isolation, rate limiting, vulnerability reporting
 
 

@@ -124,7 +124,7 @@ describe('WhatsApp Business Platform (real PostgreSQL)', () => {
     if (!saved.ok) throw new Error(saved.error)
     expect((saved.data as any).isActive).toBe(true)
 
-    const raw = await client.whatsAppConfig.findUniqueOrThrow({ where: { domainId: domain.id } })
+    const raw = await client.whatsAppConfig.findFirstOrThrow({ where: { domainId: domain.id } })
     expect(raw.accessTokenCiphertext).not.toContain(ACCESS_TOKEN)
     expect(raw.phoneNumberId).toBe(PHONE_ID)
 

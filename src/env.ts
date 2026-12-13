@@ -29,6 +29,10 @@ const schema = z.object({
   // `queue` stores the event, enqueues a job and returns 200 at once; it
   // requires the worker (`npm run worker`) to be running.
   WHATSAPP_INBOUND_MODE: z.enum(['inline', 'queue']).default('inline'),
+  // Embedded Signup (self-serve number onboarding). The app id is public;
+  // the code exchange uses WHATSAPP_APP_SECRET, the same Meta app's secret.
+  NEXT_PUBLIC_META_APP_ID: z.string().trim().regex(/^\d{5,25}$/).optional(),
+  NEXT_PUBLIC_WHATSAPP_ES_CONFIG_ID: z.string().trim().regex(/^\d{5,25}$/).optional(),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(10),
   // Optional dedicated key for encrypted provider credentials. Falls back to a
   // key derived from WIDGET_SESSION_TOKEN_KEY.

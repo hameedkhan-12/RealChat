@@ -138,16 +138,21 @@ function threadKeys(ids: SenderIds): string[] {
   return [ids.waId, ids.bsuid].filter((v): v is string => Boolean(v))
 }
 
-async function findRoom(domainId: string, ids: SenderIds) {
+/** Threads are per business number; legacy rooms without one still match. */
+function channelScope(channelId: string | null) {
+  return channelId ? { OR: [{ channelId }, { channelId: null }] } : {}
+}
+
+async function findRoom(domainId: string, channelId: string | null, ids: SenderIds) {
   return client.chatRoom.findFirst({
-    where: { domainId, channel: 'WHATSAPP', externalThreadId: { in: threadKeys(ids) } },
+    where: { domainId, channel: 'WHATSAPP', externalThreadId: { in: threadKeys(ids) }, ...channelScope(channelId) },
     orderBy: { createdAt: 'asc' },
     select: { id: true, customerId: true },
   })
 }
 
 async function resolveRoom(input: ChannelContext & SenderIds & { name: string | null }) {
-  const existing = await findRoom(input.domainId, input)
+  const existing = await findRoom(input.domainId, input.channelId, input)
   if (existing) {
     // A sender seen with both ids links the second one to the same contact,
     // so a later BSUID-only message still lands in this thread's contact.
@@ -161,7 +166,7 @@ async function resolveRoom(input: ChannelContext & SenderIds & { name: string | 
   // A known contact writing under its other id (e.g. BSUID only, after the
   // thread was keyed on the phone) continues its existing thread.
   const contactThread = await client.chatRoom.findFirst({
-    where: { domainId: input.domainId, channel: 'WHATSAPP', customerId },
+    where: { domainId: input.domainId, channel: 'WHATSAPP', customerId, ...channelScope(input.channelId) },
     orderBy: { lastActivityAt: 'desc' },
     select: { id: true },
   })
@@ -183,7 +188,7 @@ async function resolveRoom(input: ChannelContext & SenderIds & { name: string | 
     return { roomId: room.id, created: true }
   } catch (error) {
     if (!isUniqueError(error)) throw error
-    const raced = await findRoom(input.domainId, input)
+    const raced = await findRoom(input.domainId, input.channelId, input)
     if (!raced) throw error
     return { roomId: raced.id, created: false }
   }

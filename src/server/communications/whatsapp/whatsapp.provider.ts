@@ -7,6 +7,7 @@ import type { ProviderSendResult } from '../communication.types'
 
 export type WhatsAppCredentials = {
   phoneNumberId: string
+  businessAccountId?: string | null
   accessToken: string
   graphVersion?: string
 }

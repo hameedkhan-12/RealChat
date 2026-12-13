@@ -13,8 +13,18 @@ import {
 } from '@/server/communications/communication.service'
 import {
   getWhatsAppConfigView,
+  listWhatsAppConfigViews,
   toConfigView,
 } from '@/server/communications/whatsapp/whatsapp.service'
+import {
+  disableWhatsAppNumber,
+  saveWhatsAppNumber,
+  setDefaultWhatsAppNumber,
+} from '@/server/communications/whatsapp/numbers'
+import {
+  completeEmbeddedSignup,
+  retryNumberRegistration,
+} from '@/server/communications/whatsapp/embedded-signup'
 
 const EmailList = z.array(z.string().trim().email().max(320)).max(20)
 const PhoneList = z.array(z.string().trim().regex(/^\+?[0-9()\s.-]{7,25}$/)).max(20)
@@ -70,93 +80,82 @@ export const onRetryCommunicationDelivery = async (deliveryId: string) => {
   })
 }
 
-/** OWNER-only: no credential material in the response. */
+/** OWNER-only: the default number. No credential material in the response. */
 export const onGetWhatsAppConfig = async (domainId: string) => {
   return action(async () => {
     await requireDomainAccess(domainId, 'OWNER')
-    const config = await client.whatsAppConfig.findUnique({ where: { domainId } })
-    return config ? toConfigView(config) : null
+    return getWhatsAppConfigView(domainId)
   })
 }
 
+/** OWNER-only: every connected number. */
+export const onListWhatsAppNumbers = async (domainId: string) => {
+  return action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    return listWhatsAppConfigViews(domainId)
+  })
+}
+
+/** OWNER-only: connect a number manually (token from Meta Business settings). */
 export const onSaveWhatsAppConfig = async (domainId: string, input: WhatsAppConfigInput) => {
   return action(async () => {
     await requireDomainAccess(domainId, 'OWNER')
     const parsed = WhatsAppConfigSchema.parse(input)
-    const ciphertext = encryptSecret(domainId, parsed.accessToken)
-    const config = await client.$transaction(async (tx) => {
-      const saved = await tx.whatsAppConfig.upsert({
-      where: { domainId },
-      create: {
+    const saved = await client.$transaction((tx) =>
+      saveWhatsAppNumber(tx, {
         domainId,
         phoneNumberId: parsed.phoneNumberId,
         businessAccountId: parsed.businessAccountId ?? null,
         displayPhoneNumber: parsed.displayPhoneNumber ?? null,
-        accessTokenCiphertext: ciphertext,
+        accessTokenCiphertext: encryptSecret(domainId, parsed.accessToken),
+        onboardedVia: 'MANUAL',
         isActive: true,
-      },
-      update: {
-        phoneNumberId: parsed.phoneNumberId,
-        businessAccountId: parsed.businessAccountId ?? null,
-        displayPhoneNumber: parsed.displayPhoneNumber ?? null,
-        accessTokenCiphertext: ciphertext,
-        isActive: true,
-      },
-      select: {
-        id: true,
-        domainId: true,
-        phoneNumberId: true,
-        businessAccountId: true,
-        displayPhoneNumber: true,
-        isActive: true,
-        lastVerifiedAt: true,
-        domain: { select: { workspaceId: true } },
-      },
+        lastError: null,
       })
-      await syncWhatsAppChannel(tx, saved)
-      return saved
-    })
-    return toConfigView(config)
+    )
+    return toConfigView(saved)
   })
 }
 
-/** Keeps the workspace's WHATSAPP channel in step with the domain's config. */
-async function syncWhatsAppChannel(tx: Prisma.TransactionClient, config: {
-  id: string
-  domainId: string
-  phoneNumberId: string
-  displayPhoneNumber: string | null
-  isActive: boolean
-  domain: { workspaceId: string }
-}) {
-  const data = {
-    name: config.displayPhoneNumber ?? config.phoneNumberId,
-    externalId: config.phoneNumberId,
-    isActive: config.isActive,
-    whatsAppConfigId: config.id,
-  }
-  await tx.channel.upsert({
-    where: { domainId_type: { domainId: config.domainId, type: 'WHATSAPP' } },
-    create: { ...data, workspaceId: config.domain.workspaceId, domainId: config.domainId, type: 'WHATSAPP' },
-    update: data,
-  })
-}
+const MetaId = z.string().trim().regex(/^\d{5,25}$/)
+const EmbeddedSignupSchema = z.object({
+  code: z.string().trim().min(10).max(2048),
+  phoneNumberId: MetaId,
+  businessAccountId: MetaId,
+  businessId: MetaId.nullable().optional(),
+  pin: z.string().regex(/^\d{6}$/).optional(),
+})
 
-export const onDisableWhatsApp = async (domainId: string) => {
+/** OWNER-only: finish Embedded Signup with the code from Meta's popup. */
+export const onCompleteEmbeddedSignup = async (domainId: string, input: z.input<typeof EmbeddedSignupSchema>) => {
   return action(async () => {
     await requireDomainAccess(domainId, 'OWNER')
-    const config = await client.whatsAppConfig.update({
-      where: { domainId },
-      data: { isActive: false, channel: { update: { isActive: false } } },
-      select: {
-        domainId: true,
-        phoneNumberId: true,
-        businessAccountId: true,
-        displayPhoneNumber: true,
-        isActive: true,
-        lastVerifiedAt: true,
-      },
-    })
+    return completeEmbeddedSignup(domainId, EmbeddedSignupSchema.parse(input))
+  })
+}
+
+/** OWNER-only: register a number that already has a two-step PIN. */
+export const onRetryWhatsAppRegistration = async (domainId: string, configId: string, pin: string) => {
+  return action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    await retryNumberRegistration(domainId, z.string().uuid().parse(configId), z.string().regex(/^\d{6}$/).parse(pin))
+    return listWhatsAppConfigViews(domainId)
+  })
+}
+
+export const onSetDefaultWhatsAppNumber = async (domainId: string, configId: string) => {
+  return action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    await setDefaultWhatsAppNumber(domainId, z.string().uuid().parse(configId))
+    return listWhatsAppConfigViews(domainId)
+  })
+}
+
+/** OWNER-only: disable one number, or the default number when none given. */
+export const onDisableWhatsApp = async (domainId: string, configId?: string) => {
+  return action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    const config = await disableWhatsAppNumber(domainId, configId ? z.string().uuid().parse(configId) : undefined)
     return toConfigView(config)
   })
 }
