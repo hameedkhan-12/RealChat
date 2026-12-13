@@ -24,7 +24,7 @@ const schema = z.object({
   // tokens are stored encrypted in the database.
   WHATSAPP_APP_SECRET: optional,
   WHATSAPP_VERIFY_TOKEN: optional,
-  WHATSAPP_GRAPH_VERSION: z.string().trim().regex(/^v\d+\.\d+$/).default('v21.0'),
+  WHATSAPP_GRAPH_VERSION: z.string().trim().regex(/^v\d+\.\d+$/).default('v25.0'),
   // `inline` processes verified webhooks in the request (no worker needed).
   // `queue` stores the event, enqueues a job and returns 200 at once; it
   // requires the worker (`npm run worker`) to be running.

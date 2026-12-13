@@ -2,6 +2,7 @@ import 'server-only'
 import crypto from 'crypto'
 import { getEnv } from '@/env'
 import { sanitizeProviderError } from '@/lib/communications'
+import { toGraphInteractive, type InteractivePayload } from '@/lib/whatsapp/content'
 import type { ProviderSendResult } from '../communication.types'
 
 export type WhatsAppCredentials = {
@@ -19,6 +20,73 @@ export type WhatsAppOutbound = {
   template?: { name: string; languageCode: string; parameters: string[] }
   /** Free-form text, allowed only inside the customer-service window. */
   text?: string
+  /** Reply buttons or a list (service window only). Validate first. */
+  interactive?: InteractivePayload
+  /** Media by public https link (service window only). */
+  media?: { kind: 'image' | 'video' | 'audio' | 'document'; link: string; caption?: string; filename?: string }
+  /** Reaction to an earlier message; an empty emoji removes it. */
+  reaction?: { messageId: string; emoji: string }
+  /** Quote an earlier message (shown as a reply in WhatsApp). */
+  contextMessageId?: string
+}
+
+/**
+ * Graph API body for one message, or an error code. Pure, so every shape is
+ * unit-tested without the network. Exactly one content field must be set.
+ */
+export function buildMessagePayload(
+  message: WhatsAppOutbound
+): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
+  if (!message.to === !message.recipient) return { ok: false, error: 'INVALID_RECIPIENT' }
+  const contents = [message.template, message.text, message.interactive, message.media, message.reaction].filter(
+    (c) => c !== undefined && c !== ''
+  )
+  if (contents.length === 0) return { ok: false, error: 'NO_MESSAGE_CONTENT' }
+  if (contents.length > 1) return { ok: false, error: 'MULTIPLE_MESSAGE_CONTENTS' }
+
+  const payload: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    ...(message.to ? { to: message.to } : { recipient: message.recipient }),
+    ...(message.contextMessageId && !message.reaction ? { context: { message_id: message.contextMessageId } } : {}),
+  }
+  if (message.template) {
+    payload.type = 'template'
+    payload.template = {
+      name: message.template.name,
+      language: { code: message.template.languageCode },
+      ...(message.template.parameters.length
+        ? {
+            components: [
+              {
+                type: 'body',
+                parameters: message.template.parameters.map((text) => ({ type: 'text', text })),
+              },
+            ],
+          }
+        : {}),
+    }
+  } else if (message.text) {
+    payload.type = 'text'
+    payload.text = { preview_url: false, body: message.text }
+  } else if (message.interactive) {
+    payload.type = 'interactive'
+    payload.interactive = toGraphInteractive(message.interactive)
+  } else if (message.media) {
+    const { kind, link, caption, filename } = message.media
+    if (!/^https:\/\//i.test(link)) return { ok: false, error: 'MEDIA_LINK_NOT_HTTPS' }
+    payload.type = kind
+    // Meta rejects captions on audio and filenames on anything but documents.
+    payload[kind] = {
+      link,
+      ...(caption && kind !== 'audio' ? { caption: caption.slice(0, 1024) } : {}),
+      ...(filename && kind === 'document' ? { filename: filename.slice(0, 240) } : {}),
+    }
+  } else if (message.reaction) {
+    payload.type = 'reaction'
+    payload.reaction = { message_id: message.reaction.messageId, emoji: message.reaction.emoji }
+  }
+  return { ok: true, payload }
 }
 
 type GraphResponse = {
@@ -100,31 +168,9 @@ export async function sendWhatsApp(
 ): Promise<ProviderSendResult & { alertOperator?: boolean }> {
   const version = credentials.graphVersion || getEnv().WHATSAPP_GRAPH_VERSION
   const url = `https://graph.facebook.com/${version}/${credentials.phoneNumberId}/messages`
-  if (!message.to === !message.recipient) {
-    return { status: 'FAILED', retryable: false, error: 'INVALID_RECIPIENT' }
-  }
-  const payload: Record<string, unknown> = {
-    messaging_product: 'whatsapp',
-    ...(message.to ? { to: message.to } : { recipient: message.recipient }),
-  }
-  if (message.template) {
-    payload.type = 'template'
-    payload.template = {
-      name: message.template.name,
-      language: { code: message.template.languageCode },
-      components: [
-        {
-          type: 'body',
-          parameters: message.template.parameters.map((text) => ({ type: 'text', text })),
-        },
-      ],
-    }
-  } else if (message.text) {
-    payload.type = 'text'
-    payload.text = { preview_url: false, body: message.text }
-  } else {
-    return { status: 'FAILED', retryable: false, error: 'NO_MESSAGE_CONTENT' }
-  }
+  const built = buildMessagePayload(message)
+  if (!built.ok) return { status: 'FAILED', retryable: false, error: built.error }
+  const payload = built.payload
 
   try {
     const response = await fetchImpl(url, {

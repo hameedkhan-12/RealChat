@@ -5,6 +5,8 @@ import { createRequestId, withRequestContext } from '@/lib/request-context'
 const isPublicRoute = createRouteMatcher([
   '/', '/auth(.*)', '/chatbot(.*)', '/embed.js',
   '/api/widget(.*)', '/api/pusher/auth', '/api/cron(.*)', '/api/manage(.*)', '/manage(.*)',
+  // Provider webhooks authenticate by signature, health checks by nothing.
+  '/api/webhooks(.*)', '/api/health',
 ])
 
 const KEY_RE = /^[0-9a-f]{32,64}$/i
