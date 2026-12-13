@@ -1,0 +1,38 @@
+/**
+ * Background worker: `npm run worker`. Runs Graphile Worker on the main
+ * Postgres. Stateless, so run as many replicas as the queue needs; jobs are
+ * claimed with SKIP LOCKED.
+ */
+import { run, type TaskList } from 'graphile-worker'
+import { getEnv } from '@/env'
+import { logger } from '@/lib/logger'
+import { client } from '@/lib/prisma'
+import { TASKS } from '@/server/jobs/queue'
+import { processInboundEvent } from '@/server/communications/whatsapp/inbound-events'
+
+const taskList: TaskList = {
+  [TASKS.whatsappInbound]: async (payload) => {
+    const { eventId } = payload as { eventId?: unknown }
+    if (typeof eventId !== 'string') throw new Error('whatsapp.inbound job without eventId')
+    await processInboundEvent(eventId)
+  },
+}
+
+async function main() {
+  const env = getEnv()
+  const runner = await run({
+    connectionString: env.DATABASE_URL,
+    concurrency: env.WORKER_CONCURRENCY,
+    taskList,
+    // No cron file: schedules are added here in code when needed.
+    crontab: '',
+  })
+  logger.info('worker started', { concurrency: env.WORKER_CONCURRENCY })
+  await runner.promise
+  await client.$disconnect()
+}
+
+main().catch((error) => {
+  logger.error('worker crashed', { error: error instanceof Error ? error.message : String(error) })
+  process.exit(1)
+})
