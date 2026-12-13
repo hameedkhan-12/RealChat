@@ -15,6 +15,10 @@ import {
 } from '@/server/communications/whatsapp/whatsapp.service'
 import { processPendingDeliveries } from '@/server/communications/communication.service'
 import { HttpError } from '@/lib/http'
+import { resetEnvCacheForTests } from '@/env'
+import { runMigrations, runOnce } from 'graphile-worker'
+import { processInboundEvent } from '@/server/communications/whatsapp/inbound-events'
+import { TASKS } from '@/server/jobs/queue'
 import { uid, seedDomain, seedUser, seedDomainMember, seedCustomer, seedRoom, seedLead, cleanup } from './seed'
 
 const PHONE_ID = '123456789012345'
@@ -195,6 +199,71 @@ describe('WhatsApp Business Platform (real PostgreSQL)', () => {
     })
     expect(alerts).toHaveLength(1)
     expect(alerts[0].recipient).toBe('sales@example.com')
+  })
+
+  it('stores every verified webhook as an InboundEvent and marks it processed inline', async () => {
+    const domain = await seedDomain()
+    await setupOwner(domain.id)
+    await enableWhatsApp(domain.id)
+    const body = JSON.stringify(inboundPayload(`wamid.${uid()}`))
+    const sha = crypto.createHash('sha256').update(body).digest('hex')
+
+    const res = await POST(signedRequest(body))
+    expect(res.status).toBe(200)
+    const events = await client.inboundEvent.findMany({ where: { bodySha256: sha } })
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ provider: 'whatsapp', status: 'PROCESSED', attempts: 1 })
+    expect(events[0].processedAt).toBeInstanceOf(Date)
+
+    // Unsigned bodies are never stored.
+    const unsigned = await POST(signedRequest(JSON.stringify(inboundPayload('wamid.x')), false))
+    expect(unsigned.status).toBe(403)
+    await client.inboundEvent.deleteMany({ where: { bodySha256: sha } })
+  })
+
+  it('in queue mode acknowledges at once and the worker processes the event', async () => {
+    const connectionString = process.env.DATABASE_URL!
+    await runMigrations({ connectionString })
+    vi.stubEnv('WHATSAPP_INBOUND_MODE', 'queue')
+    resetEnvCacheForTests()
+    try {
+      const domain = await seedDomain()
+      await setupOwner(domain.id)
+      await enableWhatsApp(domain.id)
+      const messageId = `wamid.${uid()}`
+      const body = JSON.stringify(inboundPayload(messageId))
+
+      const res = await POST(signedRequest(body))
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true, queued: true })
+
+      const sha = crypto.createHash('sha256').update(body).digest('hex')
+      const event = await client.inboundEvent.findFirstOrThrow({ where: { bodySha256: sha } })
+      expect(event.status).toBe('RECEIVED')
+      const jobs = await client.$queryRaw<{ key: string }[]>`
+        SELECT key FROM graphile_worker.jobs WHERE task_identifier = ${TASKS.whatsappInbound}`
+      expect(jobs.map((j) => j.key)).toContain(`inbound:${event.id}`)
+      expect(await client.chatMessage.count({ where: { idempotencyKey: `wa-in:${messageId}` } })).toBe(0)
+
+      await runOnce({
+        connectionString,
+        taskList: {
+          [TASKS.whatsappInbound]: async (payload) => {
+            await processInboundEvent((payload as { eventId: string }).eventId)
+          },
+        },
+      })
+
+      expect(await client.chatMessage.count({ where: { idempotencyKey: `wa-in:${messageId}` } })).toBe(1)
+      const done = await client.inboundEvent.findUniqueOrThrow({ where: { id: event.id } })
+      expect(done).toMatchObject({ status: 'PROCESSED', attempts: 1 })
+      // Re-running a processed event is a no-op.
+      expect(await processInboundEvent(event.id)).toBeNull()
+      await client.inboundEvent.delete({ where: { id: event.id } })
+    } finally {
+      vi.unstubAllEnvs()
+      resetEnvCacheForTests()
+    }
   })
 
   it('ignores webhooks for unconfigured phone numbers and resolves domain only from config', async () => {

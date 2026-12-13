@@ -1024,6 +1024,34 @@ model WhatsAppConfig {
   @@index([domainId])
 }
 
+enum InboundEventStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
+}
+
+/**
+ * Verified provider webhook body, stored before any processing so it can be
+ * processed by a worker, retried and replayed. Not tenant-scoped: the tenant
+ * is resolved while processing, and only service roles read this table.
+ * Duplicate deliveries are harmless: message handling is idempotent per
+ * provider message id.
+ */
+model InboundEvent {
+  id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider    String
+  bodySha256  String
+  payload     Json
+  status      InboundEventStatus @default(RECEIVED)
+  attempts    Int                @default(0)
+  lastError   String?
+  receivedAt  DateTime           @default(now())
+  processedAt DateTime?
+
+  @@index([status, receivedAt])
+  @@index([bodySha256])
+}
+
 model DomainInvite {
   id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   domainId   String           @db.Uuid

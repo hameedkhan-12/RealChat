@@ -5,11 +5,11 @@ import {
   verifyWebhookSignature,
   verifyWebhookToken,
 } from '@/server/communications/whatsapp/whatsapp.provider'
+import { logWebhookError, type WhatsAppWebhookPayload } from '@/server/communications/whatsapp/inbound'
 import {
-  logWebhookError,
-  processWhatsAppWebhook,
-  type WhatsAppWebhookPayload,
-} from '@/server/communications/whatsapp/inbound'
+  processInboundEvent,
+  recordWhatsAppEvent,
+} from '@/server/communications/whatsapp/inbound-events'
 
 const MAX_BODY_BYTES = 1024 * 1024
 
@@ -54,7 +54,13 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await processWhatsAppWebhook(payload)
+    // Store first: a verified event is never lost, even if processing fails.
+    const eventId = await recordWhatsAppEvent(raw, payload, env.WHATSAPP_INBOUND_MODE)
+    if (env.WHATSAPP_INBOUND_MODE === 'queue') {
+      // Acknowledge fast; the worker processes it (Meta retries on slow 200s).
+      return NextResponse.json({ ok: true, queued: true }, { headers: { 'Cache-Control': 'no-store' } })
+    }
+    const result = await processInboundEvent(eventId)
     return NextResponse.json({ ok: true, ...result }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     // No payload data is logged: provider messages can contain personal data.
