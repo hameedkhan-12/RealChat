@@ -13,6 +13,8 @@ const fakePusher = { trigger: vi.fn().mockResolvedValue({}) }
 
 vi.mock('@/lib/prisma', () => ({
   client: {
+    // Pre-insert channel lookup (WhatsApp preflight); these rooms are widget rooms.
+    chatRoom: { findFirst: vi.fn(async () => ({ channel: 'WIDGET' })) },
     $transaction: vi.fn(async (cb: any) =>
       cb({
         $queryRaw: mockQueryRaw,

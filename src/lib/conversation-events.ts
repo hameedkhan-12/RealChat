@@ -17,7 +17,10 @@ export const CHANNEL = {
 } as const
 
 /** Conversation lifecycle event names. */
-export type ConversationEventType = 'message.created' | 'room.updated'
+export type ConversationEventType = 'message.created' | 'message.updated' | 'room.updated'
+
+/** An existing message changed (reaction, delivery state). Refetch it. */
+export type MessageUpdatedEvent = { type?: 'message.updated'; roomId: string; messageId: string }
 
 /** Minimal payload published when a new message is persisted.
  *  Clients must recover the full record from the database (authorized read). */

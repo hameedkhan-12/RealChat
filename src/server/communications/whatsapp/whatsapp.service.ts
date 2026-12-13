@@ -161,20 +161,21 @@ function assertServiceWindow(lastInbound: Date | undefined) {
  * service window. Outside it an approved template is required, so we fail
  * closed instead of sending a request the provider would reject.
  */
-export async function sendAgentWhatsAppReply(input: {
+/**
+ * Everything that must hold before an agent message is sent on WhatsApp:
+ * a WhatsApp room of this domain, a valid recipient, an open service window
+ * (unless it is a template), a usable number and, for templates, a number of
+ * the template's business account. Throws the reason as an HttpError.
+ */
+export async function preflightAgentWhatsApp(input: {
   domainId: string
   roomId: string
-  messageId: string
-  content: string
-  /** Rich content; defaults to `{ text: content }`. */
-  outbound?: AgentOutbound
-  /** WABA that owns the template being sent, checked against the room's number. */
+  isTemplate: boolean
   templateBusinessAccountId?: string
-}): Promise<{ accepted: boolean; error?: string; providerMessageId?: string }> {
+}) {
   const room = await client.chatRoom.findFirst({
     where: { id: input.roomId, domainId: input.domainId, channel: 'WHATSAPP' },
     select: {
-      id: true,
       externalThreadId: true,
       messages: {
         where: { senderType: 'VISITOR' },
@@ -191,7 +192,7 @@ export async function sendAgentWhatsAppReply(input: {
 
   // Approved templates are the one way to reach a customer after the 24h
   // window; everything else needs a recent inbound message.
-  if (!input.outbound?.template) assertServiceWindow(room.messages[0]?.createdAt)
+  if (!input.isTemplate) assertServiceWindow(room.messages[0]?.createdAt)
 
   const credentials = await getRoomWhatsAppCredentials(input.roomId, input.domainId)
   if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')
@@ -204,6 +205,36 @@ export async function sendAgentWhatsAppReply(input: {
   ) {
     throw new HttpError(409, 'TEMPLATE_WRONG_ACCOUNT')
   }
+  return { target, credentials }
+}
+
+/** Whether free-form messages can be sent now, and until when. */
+export async function getServiceWindow(domainId: string, roomId: string) {
+  const last = await client.chatMessage.findFirst({
+    where: { chatRoomId: roomId, senderType: 'VISITOR', chatRoom: { domainId } },
+    orderBy: { createdAt: 'desc' },
+    select: { createdAt: true },
+  })
+  const closesAt = last ? new Date(last.createdAt.getTime() + CUSTOMER_SERVICE_WINDOW_MS) : null
+  return { open: Boolean(closesAt && closesAt.getTime() > Date.now()), closesAt }
+}
+
+export async function sendAgentWhatsAppReply(input: {
+  domainId: string
+  roomId: string
+  messageId: string
+  content: string
+  /** Rich content; defaults to `{ text: content }`. */
+  outbound?: AgentOutbound
+  /** WABA that owns the template being sent, checked against the room's number. */
+  templateBusinessAccountId?: string
+}): Promise<{ accepted: boolean; error?: string; providerMessageId?: string }> {
+  const { target, credentials } = await preflightAgentWhatsApp({
+    domainId: input.domainId,
+    roomId: input.roomId,
+    isTemplate: Boolean(input.outbound?.template),
+    templateBusinessAccountId: input.templateBusinessAccountId,
+  })
 
   const result = await sendWhatsApp(credentials, { ...target, ...(input.outbound ?? { text: input.content }) })
   if (result.status === 'ACCEPTED') {

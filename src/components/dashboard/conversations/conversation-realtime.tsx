@@ -1,23 +1,20 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ConversationTranscript } from '@/components/dashboard/conversations/conversation-transcript'
+import {
+  ConversationTranscript,
+  type TranscriptMessage,
+} from '@/components/dashboard/conversations/conversation-transcript'
 import { MessageComposer } from '@/components/dashboard/conversations/message-composer'
 import { useDashboardPusher } from '@/hooks/dashboard/use-dashboard-pusher'
 import {
   onGetChatMessages,
   onGetConversationState,
+  onReactToMessage,
   type ConversationState,
 } from '@/actions/conversation'
 
-type Message = {
-  id: string
-  senderType: 'VISITOR' | 'BOT' | 'AGENT'
-  message: string
-  createdAt: Date
-  seen: boolean
-  senderUserId: string | null
-}
+type Message = TranscriptMessage
 
 type Props = {
   conversationId: string
@@ -29,6 +26,7 @@ type Props = {
   canCompose: boolean
   onRoomStateChange: (state: ConversationState) => void
   onActivityChange?: (lastActivityAt: Date) => void
+  channel?: 'WIDGET' | 'WHATSAPP'
 }
 
 function normalizeMessage(raw: any): Message {
@@ -39,17 +37,24 @@ function normalizeMessage(raw: any): Message {
     createdAt: new Date(raw.createdAt),
     seen: Boolean(raw.seen),
     senderUserId: raw.senderUserId ?? null,
+    deliveryStatus: raw.deliveryStatus ?? null,
+    deliveryError: raw.deliveryError ?? null,
+    providerMessageId: raw.providerMessageId ?? null,
+    kind: raw.kind ?? null,
+    content: raw.content ?? null,
+    reactions: raw.reactions ?? {},
   }
 }
 
 /** Merge by id and keep a stable chronological order. Duplicate deliveries and
- *  an event that arrives after an HTTP response cannot create duplicates. */
+ *  an event that arrives after an HTTP response cannot create duplicates. The
+ *  fetched record wins, so delivery states and reactions update in place. */
 function mergeMessages(previous: Message[], incoming: any[]): Message[] {
   const byId = new Map<string, Message>()
   for (const message of previous) byId.set(message.id, message)
   for (const raw of incoming) {
     const message = normalizeMessage(raw)
-    if (!byId.has(message.id)) byId.set(message.id, message)
+    byId.set(message.id, message)
   }
   return Array.from(byId.values()).sort((a, b) => {
     const delta = a.createdAt.getTime() - b.createdAt.getTime()
@@ -66,8 +71,11 @@ export function ConversationRealtime({
   canCompose,
   onRoomStateChange,
   onActivityChange,
+  channel = 'WIDGET',
 }: Props) {
-  const [messages, setMessages] = useState<Message[]>(initialMessages)
+  const [messages, setMessages] = useState<Message[]>(() => initialMessages.map(normalizeMessage))
+  const [replyTo, setReplyTo] = useState<Message | null>(null)
+  const isWhatsApp = channel === 'WHATSAPP'
   const [fetching, setFetching] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [statusNotice, setStatusNotice] = useState<string | null>(null)
@@ -98,7 +106,8 @@ export function ConversationRealtime({
     requestSeqRef.current += 1
     inFlightRef.current = false
     pendingRef.current = false
-    setMessages(initialMessages)
+    setMessages(initialMessages.map(normalizeMessage))
+    setReplyTo(null)
     setError(null)
   }, [conversationId, initialMessages])
 
@@ -191,8 +200,25 @@ export function ConversationRealtime({
     [conversationId, reconcileState],
   )
 
+  const handleMessageUpdated = useCallback(
+    (data: { roomId: string }) => {
+      if (data.roomId === conversationId) void reconcileMessages()
+    },
+    [conversationId, reconcileMessages],
+  )
+
+  const react = useCallback(
+    async (message: Message, emoji: string) => {
+      const res = await onReactToMessage(domainId, conversationId, message.id, emoji)
+      if (res?.ok) void reconcileMessages()
+      else setError(res?.error ? `Reaction failed: ${res.error}` : 'Reaction failed')
+    },
+    [domainId, conversationId, reconcileMessages],
+  )
+
   const { connected } = useDashboardPusher(domainId, conversationId, {
     onMessageCreated: handleMessageCreated,
+    onMessageUpdated: handleMessageUpdated,
     onRoomUpdated: handleRoomUpdated,
     onReconnect: reconcileAll,
   })
@@ -232,6 +258,9 @@ export function ConversationRealtime({
             <ConversationTranscript
               messages={messages}
               assignedAgentId={assignedToUserId}
+              roomId={conversationId}
+              onReact={isWhatsApp && canCompose ? react : undefined}
+              onReply={isWhatsApp && canCompose ? setReplyTo : undefined}
             />
             {fetching && (
               <div className="text-[10px] text-muted-foreground text-center mt-2">
@@ -247,7 +276,13 @@ export function ConversationRealtime({
             conversationId={conversationId}
             domainId={domainId}
             disabled={false}
-            onSent={reconcileMessages}
+            channel={channel}
+            replyTo={replyTo}
+            onClearReply={() => setReplyTo(null)}
+            onSent={() => {
+              setReplyTo(null)
+              void reconcileMessages()
+            }}
           />
         ) : (
           <div className="p-4 text-xs text-muted-foreground text-center bg-muted/50">
