@@ -69,6 +69,32 @@ export function normalizeWhatsAppId(input: string | null | undefined): string | 
   return digits
 }
 
+/**
+ * Business-scoped user id: an ISO country code, an optional `ENT.` parent
+ * marker, then up to 128 alphanumerics (e.g. `US.13491208655302741918`).
+ * Meta requires the value to be sent back unchanged.
+ */
+const BSUID_RE = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/
+
+export function normalizeBsuid(input: string | null | undefined): string | null {
+  const value = input?.trim()
+  return value && BSUID_RE.test(value) ? value : null
+}
+
+/**
+ * Send target for a stored WhatsApp thread id. A BSUID goes in `recipient`
+ * (users with a username may share no phone number); a phone goes in `to`.
+ * The BSUID check runs first: its digits alone could pass as a phone number.
+ */
+export function whatsAppRecipient(
+  threadId: string | null | undefined
+): { to: string } | { recipient: string } | null {
+  const bsuid = normalizeBsuid(threadId)
+  if (bsuid) return { recipient: bsuid }
+  const waId = normalizeWhatsAppId(threadId)
+  return waId ? { to: waId } : null
+}
+
 /** Masks a recipient for display in the dashboard (keeps support possible). */
 export function maskRecipient(recipient: string): string {
   if (recipient.includes('@')) {

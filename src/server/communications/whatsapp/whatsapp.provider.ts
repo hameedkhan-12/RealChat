@@ -11,7 +11,10 @@ export type WhatsAppCredentials = {
 }
 
 export type WhatsAppOutbound = {
-  to: string
+  /** Phone number (digits). Exactly one of `to` and `recipient` is set. */
+  to?: string
+  /** Business-scoped user id, for users who share no phone number. */
+  recipient?: string
   /** Approved template name and positional parameters. */
   template?: { name: string; languageCode: string; parameters: string[] }
   /** Free-form text, allowed only inside the customer-service window. */
@@ -97,9 +100,12 @@ export async function sendWhatsApp(
 ): Promise<ProviderSendResult & { alertOperator?: boolean }> {
   const version = credentials.graphVersion || getEnv().WHATSAPP_GRAPH_VERSION
   const url = `https://graph.facebook.com/${version}/${credentials.phoneNumberId}/messages`
+  if (!message.to === !message.recipient) {
+    return { status: 'FAILED', retryable: false, error: 'INVALID_RECIPIENT' }
+  }
   const payload: Record<string, unknown> = {
     messaging_product: 'whatsapp',
-    to: message.to,
+    ...(message.to ? { to: message.to } : { recipient: message.recipient }),
   }
   if (message.template) {
     payload.type = 'template'
