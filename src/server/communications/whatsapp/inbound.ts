@@ -6,14 +6,18 @@ import { logger } from '@/lib/logger'
 import { normalizeBsuid, normalizeWhatsAppId } from '@/lib/communications'
 import { publishMessageCreated, publishMessageUpdated } from '@/server/conversation-ownership'
 import { enqueueDelivery } from '../delivery-store'
+import { applyTemplateWebhook, type TemplateWebhookChange } from './templates'
 import { parseInboundMessage, withReaction, type InboundWhatsAppMessage } from '@/lib/whatsapp/content'
 
 /** Minimal official Cloud API webhook shape (only fields we consume). */
 export type WhatsAppWebhookPayload = {
   object?: string
   entry?: Array<{
+    /** WhatsApp Business Account id. */
+    id?: string
     changes?: Array<{
-      value?: {
+      field?: string
+      value?: TemplateWebhookChange['value'] & {
         metadata?: { phone_number_id?: string; display_phone_number?: string }
         contacts?: Array<{ wa_id?: string; user_id?: string; profile?: { name?: string; username?: string } }>
         messages?: Array<
@@ -42,6 +46,7 @@ export type WebhookResult = {
   statusUpdates: number
   identityChanges: number
   reactions: number
+  templateUpdates: number
   skipped: number
 }
 
@@ -270,6 +275,7 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
     statusUpdates: 0,
     identityChanges: 0,
     reactions: 0,
+    templateUpdates: 0,
     skipped: 0,
   }
   if (payload.object !== 'whatsapp_business_account') return result
@@ -278,6 +284,12 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
     for (const change of entry.changes ?? []) {
       const value = change.value
       if (!value) continue
+      if (change.field && change.field !== 'messages') {
+        // Account-level events (templates) are keyed by WABA id, not phone.
+        if (entry.id && (await applyTemplateWebhook(entry.id, change))) result.templateUpdates += 1
+        else result.skipped += 1
+        continue
+      }
       const phoneNumberId = value.metadata?.phone_number_id
       if (!phoneNumberId) {
         result.skipped += 1

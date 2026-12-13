@@ -10,7 +10,7 @@ import type { ProviderSendResult, WhatsAppTemplateContent } from '../communicati
 import { sendWhatsApp, type WhatsAppCredentials, type WhatsAppOutbound } from './whatsapp.provider'
 
 /** Message body without the recipient, which the service derives from the room. */
-export type AgentOutbound = Pick<WhatsAppOutbound, 'text' | 'interactive' | 'media' | 'contextMessageId'>
+export type AgentOutbound = Pick<WhatsAppOutbound, 'text' | 'interactive' | 'media' | 'template' | 'contextMessageId'>
 
 export type WhatsAppConfigView = {
   domainId: string
@@ -116,7 +116,9 @@ export async function sendAgentWhatsAppReply(input: {
   const target = whatsAppRecipient(room.externalThreadId)
   if (!target) throw new HttpError(409, 'WHATSAPP_RECIPIENT_INVALID')
 
-  assertServiceWindow(room.messages[0]?.createdAt)
+  // Approved templates are the one way to reach a customer after the 24h
+  // window; everything else needs a recent inbound message.
+  if (!input.outbound?.template) assertServiceWindow(room.messages[0]?.createdAt)
 
   const credentials = await getWhatsAppCredentials(input.domainId)
   if (!credentials) throw new HttpError(409, 'WHATSAPP_NOT_CONFIGURED')

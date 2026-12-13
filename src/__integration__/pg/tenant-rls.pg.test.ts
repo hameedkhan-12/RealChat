@@ -90,6 +90,21 @@ describe('tenant row-level security', () => {
     expect(row.v ?? '').toBe('')
   })
 
+  it('covers every table that carries a domainId', async () => {
+    // A new tenant table without a policy would be readable across tenants
+    // once the app runs as the restricted role. Fail the build instead.
+    const unprotected = await client.$queryRaw<{ table: string }[]>`
+      SELECT c.relname AS table
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'r'
+        AND EXISTS (SELECT 1 FROM information_schema.columns col
+                    WHERE col.table_schema = 'public' AND col.table_name = c.relname AND col.column_name = 'domainId')
+        AND (NOT c.relrowsecurity
+             OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation'))`
+    expect(unprotected.map((r) => r.table)).toEqual([])
+  })
+
   it('refuses malformed domain ids before touching the database', async () => {
     await expect(withTenant(["x'); DROP TABLE \"Domain\"; --"], async () => 1)).rejects.toThrow(/invalid domain id/)
     await expect(withTenant([], async () => 1)).rejects.toThrow(/at least one/)

@@ -17,7 +17,14 @@ export type WhatsAppOutbound = {
   /** Business-scoped user id, for users who share no phone number. */
   recipient?: string
   /** Approved template name and positional parameters. */
-  template?: { name: string; languageCode: string; parameters: string[] }
+  template?: {
+    name: string
+    languageCode: string
+    /** Positional body parameters (notification templates). */
+    parameters?: string[]
+    /** Full Graph components from `buildTemplateSend`; wins over parameters. */
+    components?: Record<string, unknown>[]
+  }
   /** Free-form text, allowed only inside the customer-service window. */
   text?: string
   /** Reply buttons or a list (service window only). Validate first. */
@@ -55,16 +62,18 @@ export function buildMessagePayload(
     payload.template = {
       name: message.template.name,
       language: { code: message.template.languageCode },
-      ...(message.template.parameters.length
-        ? {
-            components: [
-              {
-                type: 'body',
-                parameters: message.template.parameters.map((text) => ({ type: 'text', text })),
-              },
-            ],
-          }
-        : {}),
+      ...(message.template.components?.length
+        ? { components: message.template.components }
+        : message.template.parameters?.length
+          ? {
+              components: [
+                {
+                  type: 'body',
+                  parameters: message.template.parameters.map((text) => ({ type: 'text', text })),
+                },
+              ],
+            }
+          : {}),
     }
   } else if (message.text) {
     payload.type = 'text'

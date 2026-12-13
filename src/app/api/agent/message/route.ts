@@ -15,6 +15,7 @@ import {
   type InteractivePayload,
   type MessageContent,
 } from '@/lib/whatsapp/content'
+import { buildTemplateSend } from '@/lib/whatsapp/templates'
 
 const Text = (max: number) => z.string().trim().min(1).max(max)
 
@@ -44,7 +45,18 @@ const Interactive = z.discriminatedUnion('kind', [
   }),
 ])
 
+const TemplateParams = z
+  .object({
+    header: z
+      .object({ text: Text(60).optional(), mediaLink: z.string().trim().url().max(2048).optional(), filename: Text(240).optional() })
+      .optional(),
+    body: z.record(z.string().regex(/^[A-Za-z0-9_]{1,60}$/), Text(1024)).optional(),
+    buttons: z.record(z.string().regex(/^\d$/), Text(2000)).optional(),
+  })
+  .optional()
+
 const WhatsAppContent = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('template'), templateId: z.string().uuid(), params: TemplateParams }),
   z.object({ type: z.literal('interactive'), interactive: Interactive }),
   z.object({
     type: z.literal('media'),
@@ -72,7 +84,26 @@ const AgentMessageBody = z
 
 type Rich = { text: string; content: MessageContent; outbound: AgentOutbound }
 
-function toRich(input: z.infer<typeof WhatsAppContent>, caption?: string): Rich {
+async function toRich(domainId: string, input: z.infer<typeof WhatsAppContent>, caption?: string): Promise<Rich> {
+  if (input.type === 'template') {
+    const template = await client.whatsAppTemplate.findFirst({
+      where: { id: input.templateId, domainId },
+      select: { id: true, name: true, language: true, status: true, parameterFormat: true, components: true },
+    })
+    if (!template) throw new HttpError(404, 'TEMPLATE_NOT_FOUND')
+    if (template.status !== 'APPROVED') throw new HttpError(409, 'TEMPLATE_NOT_APPROVED')
+    const built = buildTemplateSend(template, input.params ?? {})
+    if (!built.ok) throw new HttpError(400, built.error, built.missing ? { missing: built.missing } : undefined)
+    return {
+      text: built.text,
+      content: {
+        kind: 'template',
+        text: built.text,
+        template: { id: template.id, name: template.name, language: template.language },
+      },
+      outbound: { template: { name: template.name, languageCode: template.language, components: built.components } },
+    }
+  }
   if (input.type === 'interactive') {
     const interactive = input.interactive as InteractivePayload
     const error = validateInteractive(interactive)
@@ -101,7 +132,7 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   // the room actually belongs to that same domain.
   const { user } = await requireDomainAccess(input.domainId, 'AGENT')
 
-  const rich = input.whatsapp ? toRich(input.whatsapp, input.content) : null
+  const rich = input.whatsapp ? await toRich(input.domainId, input.whatsapp, input.content) : null
   const text = rich?.text ?? input.content!
 
   // Quoting needs the provider id of a message in this same room.
