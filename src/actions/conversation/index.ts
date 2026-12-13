@@ -7,9 +7,11 @@ import { logger } from '@/lib/logger'
 import { HttpError } from '@/lib/errors'
 import { LeadQualificationInputSchema, type LeadQualificationInput } from '@/lib/validation'
 import { z } from 'zod'
-import {
-  sendAgentWhatsAppReply,
-} from '@/server/communications/whatsapp/whatsapp.service'
+import { getServiceWindow, sendAgentWhatsAppReaction } from '@/server/communications/whatsapp/whatsapp.service'
+import { AgentMessageBody, sendAgentMessage } from '@/server/conversations/agent-send'
+import type { MessageContent } from '@/lib/whatsapp/content'
+import { templateNeeds } from '@/lib/whatsapp/templates'
+import { publishMessageUpdated } from '@/server/conversation-ownership'
 import {
   requestHandoff,
   takeOverConversation,
@@ -166,59 +168,23 @@ export const onGetConversationState = async (
 export const onOwnerSendMessage = async (
   domainId: string,
   chatroom: string,
-  message: string
+  message: string,
+  /** WhatsApp rooms: rich content and quoting (see AgentMessageBody). */
+  options: { whatsapp?: unknown; replyToMessageId?: string; idempotencyKey?: string } = {}
 ): Promise<ActionResult> => {
-  const parsed = z
-    .object({
-      domainId: z.string().uuid(),
-      chatRoomId: z.string().uuid(),
-      content: z.string().trim().min(1).max(2000),
-    })
-    .safeParse({ domainId, chatRoomId: chatroom, content: message })
+  const parsed = AgentMessageBody.safeParse({
+    domainId,
+    chatRoomId: chatroom,
+    content: message?.trim() ? message : undefined,
+    ...options,
+  })
   if (!parsed.success) return { ok: false, error: 'VALIDATION', status: 400 }
 
   const { user } = await requireDomainAccess(parsed.data.domainId, 'AGENT')
   try {
-    // Atomic: row lock + tenant/ownership/status check + message insert.
-    const created = await client.$transaction(async (tx) => {
-      return createAgentMessage(tx, {
-        roomId: parsed.data.chatRoomId,
-        domainId: parsed.data.domainId,
-        clerkUserId: user.id,
-        content: parsed.data.content,
-      })
-    }, { maxWait: 10_000, timeout: 15_000 })
-    // Publish only after the transaction committed. Publishes to the room
-    // channel (open transcript) and the domain channel (inbox).
-    await publishMessageCreated(parsed.data.chatRoomId, created.id, parsed.data.domainId)
-
-    // WhatsApp replies use the same ownership state machine as widget replies.
-    // The message is already persisted; a provider failure is reported to the
-    // agent and stored on the message instead of rolling back the write.
-    let whatsapp:
-      | { accepted: boolean; error?: string; deliveryStatus: string }
-      | undefined
-    if (created.channel === 'WHATSAPP') {
-      try {
-        const sent = await sendAgentWhatsAppReply({
-          domainId: parsed.data.domainId,
-          roomId: parsed.data.chatRoomId,
-          messageId: created.id,
-          content: parsed.data.content,
-        })
-        whatsapp = { ...sent, deliveryStatus: sent.accepted ? 'SENT' : 'FAILED' }
-      } catch (e) {
-        if (e instanceof HttpError) {
-          await client.chatMessage.updateMany({
-            where: { id: created.id },
-            data: { deliveryStatus: 'FAILED', deliveryError: e.code },
-          })
-          return { ok: false, error: e.code, status: e.status }
-        }
-        throw e
-      }
-    }
-
+    // One shared path with the API route: preflight, locked insert,
+    // publish after commit, then the provider send.
+    const { message: created, whatsapp } = await sendAgentMessage(user.id, parsed.data)
     return {
       ok: true,
       data: {
@@ -233,6 +199,74 @@ export const onOwnerSendMessage = async (
     if (e instanceof HttpError) return { ok: false, error: e.code, status: e.status }
     logger.error('onOwnerSendMessage failed', { error: String(e), chatRoomId: chatroom })
     return { ok: false, error: 'Failed to send message', status: 500 }
+  }
+}
+
+function messageDisplay(metadata: unknown): { content: MessageContent | null; reactions: Record<string, string> } {
+  const m = (metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {}) as Record<string, unknown>
+  return {
+    content: (m.content as MessageContent | undefined) ?? null,
+    reactions: (m.reactions as Record<string, string> | undefined) ?? {},
+  }
+}
+
+/** Composer state for a WhatsApp room: service window and sendable templates. */
+export const onGetWhatsAppComposer = async (roomId: string): Promise<ActionResult> => {
+  const access = await requireResourceAccess('chatRoom', z.string().uuid().parse(roomId))
+  const room = await client.chatRoom.findFirst({
+    where: { id: roomId, domainId: access.domainId },
+    select: { channel: true, channelRef: { select: { whatsAppConfig: { select: { businessAccountId: true } } } } },
+  })
+  if (room?.channel !== 'WHATSAPP') return { ok: false, error: 'NOT_A_WHATSAPP_ROOM', status: 409 }
+  const businessAccountId =
+    room.channelRef?.whatsAppConfig?.businessAccountId ??
+    (await client.whatsAppConfig.findFirst({
+      where: { domainId: access.domainId, isActive: true },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      select: { businessAccountId: true },
+    }))?.businessAccountId ??
+    null
+  const [window, templates] = await Promise.all([
+    getServiceWindow(access.domainId, roomId),
+    businessAccountId
+      ? client.whatsAppTemplate.findMany({
+          where: { domainId: access.domainId, businessAccountId, status: 'APPROVED' },
+          orderBy: [{ name: 'asc' }, { language: 'asc' }],
+          select: { id: true, name: true, language: true, category: true, parameterFormat: true, components: true },
+        })
+      : Promise.resolve([]),
+  ])
+  return {
+    ok: true,
+    data: { window, templates: templates.map((t) => ({ ...t, needs: templateNeeds(t) })) },
+  }
+}
+
+/** React to a message in a WhatsApp conversation; an empty emoji removes it. */
+export const onReactToMessage = async (
+  domainId: string,
+  roomId: string,
+  messageId: string,
+  emoji: string
+): Promise<ActionResult> => {
+  const parsed = z
+    .object({ domainId: z.string().uuid(), roomId: z.string().uuid(), messageId: z.string().uuid(), emoji: z.string().max(16) })
+    .safeParse({ domainId, roomId, messageId, emoji })
+  if (!parsed.success) return { ok: false, error: 'VALIDATION', status: 400 }
+  await requireDomainAccess(parsed.data.domainId, 'AGENT')
+  try {
+    const result = await sendAgentWhatsAppReaction({
+      domainId: parsed.data.domainId,
+      roomId: parsed.data.roomId,
+      messageId: parsed.data.messageId,
+      emoji: parsed.data.emoji,
+    })
+    if (!result.accepted) return { ok: false, error: result.error ?? 'WHATSAPP_SEND_FAILED', status: 502 }
+    await publishMessageUpdated(parsed.data.roomId, parsed.data.messageId, parsed.data.domainId)
+    return { ok: true, data: null }
+  } catch (e) {
+    if (e instanceof HttpError) return { ok: false, error: e.code, status: e.status }
+    throw e
   }
 }
 
@@ -372,9 +406,15 @@ export const onGetChatMessages = async (
             deliveryStatus: true,
             deliveryError: true,
             providerMessageId: true,
+            kind: true,
+            metadata: true,
           },
           where,
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          // Without a cursor the transcript needs the LATEST messages: the
+          // oldest-first page stopped showing new messages after the 50th.
+          orderBy: cursor
+            ? [{ createdAt: 'asc' }, { id: 'asc' }]
+            : [{ createdAt: 'desc' }, { id: 'desc' }],
           take: parsedLimit + 1,
         },
       },
@@ -382,10 +422,11 @@ export const onGetChatMessages = async (
     if (!room) return { ok: true, data: undefined }
 
     const hasMore = room.messages.length > parsedLimit
-    const items = hasMore ? room.messages.slice(0, parsedLimit) : room.messages
-    const nextCursor = hasMore
-      ? `${items[parsedLimit - 1].createdAt.toISOString()}|${items[parsedLimit - 1].id}`
-      : null
+    const page = hasMore ? room.messages.slice(0, parsedLimit) : room.messages
+    const items = cursor ? page : [...page].reverse()
+    // After a cursor: more newer messages follow. Latest page: none newer.
+    const nextCursor =
+      cursor && hasMore ? `${items[parsedLimit - 1].createdAt.toISOString()}|${items[parsedLimit - 1].id}` : null
 
     return {
       ok: true,
@@ -395,11 +436,14 @@ export const onGetChatMessages = async (
           status: room.status,
           lastActivityAt: room.lastActivityAt,
           customer: room.customer,
-          message: items.map((m) => ({
+          message: items.map(({ metadata, ...m }) => ({
             ...m,
+            // Only the display parts of metadata reach the client.
+            ...messageDisplay(metadata),
             role: m.senderType === 'VISITOR' ? 'user' : 'assistant',
           })),
           nextCursor,
+          hasOlder: !cursor && hasMore,
         },
       ],
     }

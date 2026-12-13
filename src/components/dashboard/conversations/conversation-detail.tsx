@@ -108,6 +108,7 @@ export function ConversationDetail({
         canCompose={canCompose}
         onRoomStateChange={applyState}
         onActivityChange={handleActivity}
+        channel={conversation.channel}
       />
     </>
   )

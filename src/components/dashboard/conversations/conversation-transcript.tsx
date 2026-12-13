@@ -1,8 +1,10 @@
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { User } from 'lucide-react'
+import { Reply, SmilePlus, User } from 'lucide-react'
 import { BotIcon } from '@/icons/bot-icon'
+import type { MessageContent } from '@/lib/whatsapp/content'
+import { MessageContentView } from './message-content'
 
-type Message = {
+export type TranscriptMessage = {
   id: string
   senderType: 'VISITOR' | 'BOT' | 'AGENT'
   message: string
@@ -12,12 +14,23 @@ type Message = {
   deliveryStatus?: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | null
   deliveryError?: string | null
   providerMessageId?: string | null
+  kind?: string | null
+  content?: MessageContent | null
+  reactions?: Record<string, string>
 }
+
+type Message = TranscriptMessage
 
 type Props = {
   messages: Message[]
   assignedAgentId: string | null
+  roomId?: string
+  /** WhatsApp rooms: react to and quote messages. */
+  onReact?: (message: Message, emoji: string) => void
+  onReply?: (message: Message) => void
 }
+
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '🙏']
 
 const SENDER_LABELS: Record<string, string> = {
   VISITOR: 'Visitor',
@@ -40,7 +53,11 @@ const DELIVERY_LABELS: Record<string, string> = {
   FAILED: 'Failed',
 }
 
-export function ConversationTranscript({ messages, assignedAgentId }: Props) {
+export function ConversationTranscript({ messages, assignedAgentId, roomId = '', onReact, onReply }: Props) {
+  const byProviderId = new Map(
+    messages.filter((m) => m.providerMessageId).map((m) => [m.providerMessageId as string, m.message])
+  )
+
   if (messages.length === 0) {
     return (
       <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm p-8">
@@ -76,12 +93,59 @@ export function ConversationTranscript({ messages, assignedAgentId }: Props) {
                 )}
               </div>
             )}
-            <div
-              className={`rounded-lg px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-sm ${
-                SENDER_VARIANTS[m.senderType]
-              }`}
-            >
-              {m.message}
+            <div className="group relative flex flex-col">
+              <div
+                className={`rounded-lg px-3 py-2 text-sm leading-relaxed break-words shadow-sm ${
+                  SENDER_VARIANTS[m.senderType]
+                }`}
+              >
+                <MessageContentView
+                  roomId={roomId}
+                  text={m.message}
+                  content={m.content ?? null}
+                  quotedText={m.content?.contextMessageId ? byProviderId.get(m.content.contextMessageId) : null}
+                />
+              </div>
+              {m.reactions && Object.keys(m.reactions).length > 0 && (
+                <div className={`-mt-2 flex gap-1 ${isAgent ? 'justify-start' : 'justify-end'}`}>
+                  {Object.entries(m.reactions).map(([side, emoji]) => (
+                    <span
+                      key={side}
+                      title={side === 'customer' ? 'Customer reaction' : 'Agent reaction'}
+                      className="rounded-full border bg-background px-1.5 text-xs shadow-sm"
+                    >
+                      {emoji}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {(onReact || onReply) && m.providerMessageId && (
+                <div className="mt-1 hidden gap-1 group-focus-within:flex group-hover:flex">
+                  {onReact &&
+                    QUICK_REACTIONS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        aria-label={`React ${emoji}`}
+                        onClick={() => onReact(m, m.reactions?.agent === emoji ? '' : emoji)}
+                        className={`rounded px-1 text-xs hover:bg-muted ${m.reactions?.agent === emoji ? 'bg-muted' : ''}`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  {onReact && <SmilePlus className="h-3.5 w-3.5 self-center text-muted-foreground" aria-hidden />}
+                  {onReply && (
+                    <button
+                      type="button"
+                      aria-label="Reply to this message"
+                      onClick={() => onReply(m)}
+                      className="flex items-center gap-1 rounded px-1 text-xs text-muted-foreground hover:bg-muted"
+                    >
+                      <Reply className="h-3 w-3" aria-hidden /> Reply
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             {isAgent && (
               <div className="flex-shrink-0 h-6 w-6 rounded-full bg-muted flex items-center justify-center text-[10px]">

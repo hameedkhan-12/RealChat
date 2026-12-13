@@ -5,11 +5,14 @@ import Pusher from 'pusher-js'
 import {
   CHANNEL,
   MessageCreatedEvent,
+  MessageUpdatedEvent,
   RoomUpdatedEvent,
 } from '@/lib/conversation-events'
 
 type PusherEventHandlers = {
   onMessageCreated?: (data: { roomId: string; messageId: string }) => void
+  /** Reactions and similar changes to a message already shown. */
+  onMessageUpdated?: (data: { roomId: string; messageId: string }) => void
   onRoomUpdated?: (data: {
     roomId: string
     status: string
@@ -101,6 +104,14 @@ export function useDashboardPusher(
       })
     }
 
+    // Updates repeat for the same message (several reactions), so they are
+    // not de-duplicated by id; the room + domain double delivery only causes
+    // a coalesced refetch.
+    const onMessageUpdated = (data: MessageUpdatedEvent) => {
+      if (!data?.roomId || !data?.messageId) return
+      handlersRef.current.onMessageUpdated?.({ roomId: data.roomId, messageId: data.messageId })
+    }
+
     const onRoom = (data: RoomUpdatedEvent) => {
       if (!data?.roomId) return
       // The detail view only cares about its own room.
@@ -125,6 +136,7 @@ export function useDashboardPusher(
     const subscriptions = channels.map((name) => {
       const channel = pusher.subscribe(name)
       channel.bind('message.created', onMessage)
+      channel.bind('message.updated', onMessageUpdated)
       channel.bind('room.updated', onRoom)
       return { name, channel }
     })
@@ -132,6 +144,7 @@ export function useDashboardPusher(
     return () => {
       for (const { name, channel } of subscriptions) {
         channel.unbind('message.created', onMessage)
+        channel.unbind('message.updated', onMessageUpdated)
         channel.unbind('room.updated', onRoom)
         try {
           pusher.unsubscribe(name)
