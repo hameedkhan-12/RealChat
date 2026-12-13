@@ -92,7 +92,10 @@ export const POST = handle(async (req: Request) => {
 
   const input = await readJson(req, SessionBody, 4096)
 
-  const domain = await client.domain.findUnique({ where: { publicKey: input.key }, select: { id: true } })
+  const domain = await client.domain.findUnique({
+    where: { publicKey: input.key },
+    select: { id: true, channels: { where: { type: 'WIDGET' }, select: { id: true }, take: 1 } },
+  })
   if (!domain) throw new HttpError(404, 'UNKNOWN_KEY')
   const perKey = await rateLimit(`sess:key:${input.key}`, 300, 60, true)
   if (!perKey.success) throw new HttpError(429, 'RATE_LIMITED')
@@ -160,6 +163,7 @@ export const POST = handle(async (req: Request) => {
         data: {
           id: roomId,
           domainId: domain.id,
+          channelId: domain.channels[0]?.id ?? null,
           customerId: customer.id,
           sessionTokenHash: hash,
           sessionTokenCiphertext,

@@ -69,11 +69,19 @@ function messageText(message: WebhookMessage): string | null {
   return null
 }
 
-async function resolveCustomer(input: {
-  domainId: string
+type ChannelContext = { domainId: string; workspaceId: string; channelId: string | null }
+
+async function resolveCustomer(input: ChannelContext & {
   waId: string
   name: string | null
 }) {
+  // A known identity is an exact unique-index hit; no phone scan needed.
+  const identity = await client.contactIdentity.findUnique({
+    where: { domainId_kind_externalId: { domainId: input.domainId, kind: 'WA_ID', externalId: input.waId } },
+    select: { customerId: true },
+  })
+  if (identity) return identity.customerId
+
   // Only an exact, unambiguous match inside this domain may be reused. A
   // partial phone match or multiple matches always creates a fresh customer.
   const candidates = await client.customer.findMany({
@@ -100,7 +108,22 @@ async function resolveCustomer(input: {
   return created.id
 }
 
-async function resolveRoom(input: { domainId: string; waId: string; name: string | null }) {
+/** Records the wa_id → customer link; a concurrent writer winning is fine. */
+async function rememberIdentity(input: ChannelContext & { waId: string; customerId: string }) {
+  await client.contactIdentity.createMany({
+    data: {
+      workspaceId: input.workspaceId,
+      domainId: input.domainId,
+      customerId: input.customerId,
+      channelType: 'WHATSAPP',
+      kind: 'WA_ID',
+      externalId: input.waId,
+    },
+    skipDuplicates: true,
+  })
+}
+
+async function resolveRoom(input: ChannelContext & { waId: string; name: string | null }) {
   const existing = await client.chatRoom.findFirst({
     where: {
       domainId: input.domainId,
@@ -112,10 +135,12 @@ async function resolveRoom(input: { domainId: string; waId: string; name: string
   if (existing) return { roomId: existing.id, created: false }
 
   const customerId = await resolveCustomer(input)
+  await rememberIdentity({ ...input, customerId })
   try {
     const room = await client.chatRoom.create({
       data: {
         domainId: input.domainId,
+        channelId: input.channelId,
         customerId,
         channel: 'WHATSAPP',
         externalThreadId: input.waId,
@@ -206,7 +231,12 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
       }
       const config = await client.whatsAppConfig.findUnique({
         where: { phoneNumberId },
-        select: { domainId: true, isActive: true },
+        select: {
+          domainId: true,
+          isActive: true,
+          channel: { select: { id: true } },
+          domain: { select: { workspaceId: true } },
+        },
       })
       if (!config?.isActive) {
         result.skipped += 1
@@ -230,6 +260,8 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
         const contactName = value.contacts?.find((c) => normalizeWhatsAppId(c.wa_id) === waId)?.profile?.name ?? null
         const { roomId } = await resolveRoom({
           domainId: config.domainId,
+          workspaceId: config.domain.workspaceId,
+          channelId: config.channel?.id ?? null,
           waId,
           name: contactName?.slice(0, 200) ?? null,
         })

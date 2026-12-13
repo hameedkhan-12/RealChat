@@ -7,6 +7,41 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+/**
+ * Workspace-level role. Mirrors DomainMemberRole while domains are migrated;
+ * ADMIN and VIEWER become assignable once workspace-level settings ship.
+ */
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  AGENT
+  VIEWER
+}
+
+enum WorkspaceStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+/**
+ * A customer-facing entry point. A WIDGET channel is backed by a Domain and a
+ * WHATSAPP channel by a WhatsAppConfig until those tables are folded in.
+ */
+enum ChannelType {
+  WIDGET
+  WHATSAPP
+}
+
+/**
+ * How an external identity was issued. WhatsApp can send a BSUID (business-
+ * scoped user id) instead of wa_id when the user has a username.
+ */
+enum ContactIdentityKind {
+  WIDGET_VISITOR
+  WA_ID
+  WA_BSUID
+}
+
 enum DomainMemberRole {
   OWNER
   AGENT
@@ -193,6 +228,93 @@ enum LeadConversionEventType {
   LEAD_LOST
 }
 
+/**
+ * Billing and tenancy root. A workspace owns any number of channels (website
+ * domains, WhatsApp numbers) and its members work all of them from one inbox.
+ */
+model Workspace {
+  id         String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  slug       String          @unique
+  status     WorkspaceStatus @default(ACTIVE)
+  /**
+   * Set when the workspace is linked to a Clerk Organization.
+   */
+  clerkOrgId String?         @unique
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  members           WorkspaceMember[]
+  domains           Domain[]
+  channels          Channel[]
+  contactIdentities ContactIdentity[]
+}
+
+model WorkspaceMember {
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String        @db.Uuid
+  userId      String        @db.Uuid
+  role        WorkspaceRole
+  createdAt   DateTime      @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+}
+
+/**
+ * One customer-facing channel of a workspace. `externalId` is the provider's
+ * routing key: the Domain public key for WIDGET, the phone number id for
+ * WHATSAPP. Unique per type so an inbound event maps to exactly one channel.
+ */
+model Channel {
+  id               String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId      String      @db.Uuid
+  type             ChannelType
+  name             String
+  externalId       String
+  isActive         Boolean     @default(true)
+  domainId         String      @db.Uuid
+  whatsAppConfigId String?     @unique @db.Uuid
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  domain         Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  whatsAppConfig WhatsAppConfig? @relation(fields: [whatsAppConfigId], references: [id], onDelete: Cascade)
+  chatRooms      ChatRoom[]
+
+  @@unique([type, externalId])
+  @@unique([domainId, type])
+  @@index([workspaceId, type])
+}
+
+/**
+ * Exact external identity of a contact on one channel type. Replaces phone
+ * matching for routing: lookups are a unique-index hit, and a WhatsApp user
+ * who shares no phone number (BSUID only) still resolves to one contact.
+ */
+model ContactIdentity {
+  id          String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String              @db.Uuid
+  domainId    String              @db.Uuid
+  customerId  String              @db.Uuid
+  channelType ChannelType
+  kind        ContactIdentityKind
+  externalId  String
+  createdAt   DateTime            @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  domain    Domain    @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  customer  Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([domainId, kind, externalId])
+  @@index([customerId])
+  @@index([workspaceId, kind, externalId])
+}
+
 model User {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   fullname  String
@@ -204,6 +326,7 @@ model User {
   updatedAt DateTime @updatedAt
 
   memberships               DomainMember[]
+  workspaceMemberships      WorkspaceMember[]
   assignedRooms             ChatRoom[]          @relation("AssignedAgent")
   assignedBookings          Booking[]           @relation("AssignedBookingAgent")
   sentMessages              ChatMessage[]       @relation("AgentMessages")
@@ -216,6 +339,7 @@ model User {
 
 model Domain {
   id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId             String   @db.Uuid
   name                    String
   icon                    String?
   publicKey               String   @unique
@@ -243,7 +367,10 @@ model Domain {
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
+  workspace               Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   members                 DomainMember[]
+  channels                Channel[]
+  contactIdentities       ContactIdentity[]
   chatBot                 ChatBot?
   flowSteps               FlowStep[]
   customers               Customer[]
@@ -267,6 +394,7 @@ model Domain {
   whatsAppConfig          WhatsAppConfig?
 
   @@index([publicKey])
+  @@index([workspaceId])
 }
 
 model DomainMember {
@@ -338,11 +466,12 @@ model Customer {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
-  domain    Domain              @relation(fields: [domainId], references: [id], onDelete: Cascade)
-  chatRooms ChatRoom[]
-  questions CustomerResponses[]
-  bookings  Booking[]
-  leads     Lead[]
+  domain     Domain              @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  chatRooms  ChatRoom[]
+  questions  CustomerResponses[]
+  bookings   Booking[]
+  leads      Lead[]
+  identities ContactIdentity[]
 
   @@index([domainId])
   @@index([domainId, email])
@@ -380,6 +509,11 @@ model ChatRoom {
   // merged with a website conversation.
   channel                ConversationChannel @default(WIDGET)
   /**
+   * The workspace channel this conversation arrived on. Backfilled for
+   * existing rooms; required once every writer sets it.
+   */
+  channelId              String?             @db.Uuid
+  /**
    * WhatsApp wa_id / phone digits for a WHATSAPP room. Null for widget rooms.
    */
   externalThreadId       String?
@@ -414,6 +548,7 @@ model ChatRoom {
   updatedAt              DateTime            @updatedAt
 
   domain                  Domain                  @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  channelRef              Channel?                @relation(fields: [channelId], references: [id], onDelete: SetNull)
   customer                Customer                @relation(fields: [customerId], references: [id], onDelete: Cascade) // Cascade now
   project                 RealEstateProject?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
   assignedTo              User?                   @relation("AssignedAgent", fields: [assignedToUserId], references: [id], onDelete: SetNull)
@@ -440,6 +575,7 @@ model ChatRoom {
   @@index([domainId, landingPath])
   @@index([domainId, createdAt])
   @@index([domainId, channel, lastActivityAt])
+  @@index([channelId, lastActivityAt])
 }
 
 model ChatMessage {
@@ -882,7 +1018,8 @@ model WhatsAppConfig {
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
-  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  domain  Domain   @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  channel Channel?
 
   @@index([domainId])
 }
