@@ -11,6 +11,8 @@ import { retrieveKnowledge } from '@/server/knowledge-retrieval'
 import { findActiveProjectByAnswer } from '@/server/projects'
 import { ensureLeadForRoom } from '@/server/leads'
 import { publishMessageCreated } from '@/server/conversation-ownership'
+import { runSalesAgent } from '@/server/agent/run'
+import type { Prisma } from '@prisma/client'
 
 export const POST = handle(async (req: Request): Promise<Response> => {
   assertSameOrigin(req)
@@ -411,39 +413,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
         })
       }
 
-      // The selected project (if any) must still be active/public in this
-      // domain. An archived project resolves to null here, so its knowledge can
-      // never leak after archiving.
-      const project = room.projectId
-        ? await client.realEstateProject.findFirst({
-            where: {
-              id: room.projectId,
-              domainId: room.domainId,
-              status: 'ACTIVE',
-              isPublic: true,
-            },
-            select: { id: true, name: true },
-          })
-        : null
-
-      // Retrieve active knowledge for this domain and selected project, ranked
-      // by keyword relevance. General company knowledge is always included.
-      const retrieval = await retrieveKnowledge({
-        domainId: room.domainId,
-        question: input.content,
-        projectId: project?.id ?? null,
-      })
-
-      // Determine locale: visitor preference -> app fallback ('en')
-      const locale = input.locale || 'en'
-
-      // Generate grounded AI answer using only retrieved knowledge
-      const aiResult = await generateGroundedAnswer({
-        question: input.content,
-        knowledge: retrieval.candidates,
-        locale,
-        projectName: project?.name ?? null,
-      })
+      const reply = await widgetAiReply(room, input.content, input.locale || 'en')
 
       // Atomically claim the room for AI response and persist the AI message in one
       // transaction. The UPDATE takes a row lock on the chatRoom, so a concurrent
@@ -454,7 +424,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
       try {
         aiMsg = await client.$transaction(async (tx) => {
           const claim = await tx.chatRoom.updateMany({
-            where: { id: room.id, status: 'BOT' },
+            where: { id: room.id, status: { in: reply.ownedStatuses } },
             data: { lastActivityAt: new Date() },
           })
           if (claim.count === 0) {
@@ -466,14 +436,10 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           return tx.chatMessage.create({
             data: {
               chatRoomId: room.id,
-              message: aiResult.answer,
+              message: reply.text,
               senderType: 'BOT',
-              kind: 'AI_ANSWER',
-              metadata: {
-                knowledgeIds: aiResult.usedKnowledgeIds,
-                escalate: aiResult.canAnswer ? false : true,
-                abstainReason: aiResult.abstainReason,
-              },
+              kind: reply.kind,
+              metadata: reply.metadata,
             },
             select: { id: true },
           })
@@ -499,10 +465,10 @@ export const POST = handle(async (req: Request): Promise<Response> => {
 
       return NextResponse.json({
         ok: true,
-        room: { status: 'BOT' },
+        room: { status: reply.roomStatus },
         messages: [
           { id: visitorMsg.id, senderType: 'VISITOR', content: input.content },
-          { id: aiMsg.id, senderType: 'BOT', kind: 'AI_ANSWER', content: aiResult.answer },
+          { id: aiMsg.id, senderType: 'BOT', kind: reply.kind, content: reply.text },
         ],
         currentStep: null,
         flowCompleted: false,
@@ -512,6 +478,76 @@ export const POST = handle(async (req: Request): Promise<Response> => {
 
   throw new HttpError(400, 'VALIDATION', { issues: [{ path: ['kind'], message: 'Unknown message kind' }] })
 })
+
+type WidgetAiReply = {
+  text: string
+  kind: 'AI_AGENT' | 'AI_ANSWER'
+  metadata: Prisma.InputJsonObject
+  /** Room statuses in which the reply may still be posted. */
+  ownedStatuses: Array<'BOT' | 'WAITING_AGENT'>
+  roomStatus: 'BOT' | 'WAITING_AGENT'
+}
+
+const AGENT_HANDOFF_FALLBACK = 'A member of our team will reply here shortly.'
+
+/**
+ * The AI sales agent when the workspace turned it on (multi-turn, tools),
+ * otherwise the knowledge-only answer. An agent that handed the chat to a
+ * person may still post its closing message while the room waits for them.
+ */
+async function widgetAiReply(
+  room: { id: string; domainId: string; projectId: string | null },
+  question: string,
+  locale: string
+): Promise<WidgetAiReply> {
+  const agent = await runSalesAgent({ domainId: room.domainId, roomId: room.id, channel: 'WIDGET' })
+  if (agent.status === 'replied' || (agent.status === 'failed' && agent.handedOff)) {
+    const handedOff = agent.handedOff
+    return {
+      text: agent.status === 'replied' ? agent.reply : AGENT_HANDOFF_FALLBACK,
+      kind: 'AI_AGENT',
+      metadata:
+        agent.status === 'replied'
+          ? { effects: agent.effects, model: agent.model, toolCalls: agent.toolCalls }
+          : { failed: agent.reason },
+      ownedStatuses: handedOff ? ['WAITING_AGENT'] : ['BOT'],
+      roomStatus: handedOff ? 'WAITING_AGENT' : 'BOT',
+    }
+  }
+
+  // The selected project (if any) must still be active/public in this
+  // domain. An archived project resolves to null here, so its knowledge can
+  // never leak after archiving.
+  const project = room.projectId
+    ? await client.realEstateProject.findFirst({
+        where: { id: room.projectId, domainId: room.domainId, status: 'ACTIVE', isPublic: true },
+        select: { id: true, name: true },
+      })
+    : null
+
+  // Retrieve active knowledge for this domain and selected project, ranked
+  // by keyword relevance. General company knowledge is always included.
+  const retrieval = await retrieveKnowledge({ domainId: room.domainId, question, projectId: project?.id ?? null })
+
+  // Generate grounded AI answer using only retrieved knowledge
+  const aiResult = await generateGroundedAnswer({
+    question,
+    knowledge: retrieval.candidates,
+    locale,
+    projectName: project?.name ?? null,
+  })
+  return {
+    text: aiResult.answer,
+    kind: 'AI_ANSWER',
+    metadata: {
+      knowledgeIds: aiResult.usedKnowledgeIds,
+      escalate: aiResult.canAnswer ? false : true,
+      abstainReason: aiResult.abstainReason,
+    },
+    ownedStatuses: ['BOT'],
+    roomStatus: 'BOT',
+  }
+}
 
 type FlowStepPayload = {
   key: string
@@ -703,3 +739,6 @@ async function handleFlowStep(
     flowCompleted: true,
   })
 }
+
+// The AI sales agent can take several model calls per message.
+export const maxDuration = 60

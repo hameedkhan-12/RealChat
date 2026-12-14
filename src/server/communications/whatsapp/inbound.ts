@@ -5,6 +5,7 @@ import { HttpError } from '@/lib/http'
 import { logger } from '@/lib/logger'
 import { normalizeBsuid, normalizeWhatsAppId } from '@/lib/communications'
 import { publishMessageCreated, publishMessageUpdated } from '@/server/conversation-ownership'
+import { isAgentActive } from '@/server/agent/run'
 import { enqueueDelivery } from '../delivery-store'
 import { applyTemplateWebhook, type TemplateWebhookChange } from './templates'
 import { parseInboundMessage, withReaction, type InboundWhatsAppMessage } from '@/lib/whatsapp/content'
@@ -48,6 +49,8 @@ export type WebhookResult = {
   reactions: number
   templateUpdates: number
   skipped: number
+  /** Rooms the AI agent owns that got new messages; the caller runs the agent. */
+  agentRoomIds: string[]
 }
 
 const STATUS_MAP: Record<string, 'SENT' | 'DELIVERED' | 'READ' | 'FAILED'> = {
@@ -172,6 +175,9 @@ async function resolveRoom(input: ChannelContext & SenderIds & { name: string | 
   })
   if (contactThread) return { roomId: contactThread.id, created: false }
 
+  // With the AI agent on, it answers first and hands off when needed;
+  // otherwise the thread waits for the sales team as before.
+  const agentFirst = await isAgentActive(input.domainId)
   try {
     const room = await client.chatRoom.create({
       data: {
@@ -180,8 +186,8 @@ async function resolveRoom(input: ChannelContext & SenderIds & { name: string | 
         customerId,
         channel: 'WHATSAPP',
         externalThreadId: threadKeys(input)[0],
-        status: 'WAITING_AGENT',
-        handoffRequestedAt: new Date(),
+        status: agentFirst ? 'BOT' : 'WAITING_AGENT',
+        handoffRequestedAt: agentFirst ? null : new Date(),
       },
       select: { id: true },
     })
@@ -282,6 +288,7 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
     reactions: 0,
     templateUpdates: 0,
     skipped: 0,
+    agentRoomIds: [],
   }
   if (payload.object !== 'whatsapp_business_account') return result
 
@@ -388,11 +395,19 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
           continue
         }
 
-        await client.chatRoom.update({
+        const touched = await client.chatRoom.update({
           where: { id: roomId },
           data: { lastActivityAt: new Date() },
+          select: { status: true },
         })
         await publishMessageCreated(roomId, messageId, config.domainId)
+        result.inboundMessages += 1
+
+        // The agent answers rooms it owns; the team is emailed when it hands off.
+        if (touched.status === 'BOT') {
+          if (!result.agentRoomIds.includes(roomId)) result.agentRoomIds.push(roomId)
+          continue
+        }
 
         const domain = await client.domain.findFirst({
           where: { id: config.domainId },
@@ -411,7 +426,6 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
             metadata: { providerMessageId },
           })
         }
-        result.inboundMessages += 1
       }
     }
   }

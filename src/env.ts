@@ -41,6 +41,11 @@ const schema = z.object({
   // key derived from WIDGET_SESSION_TOKEN_KEY.
   COMMUNICATION_SECRET_KEY: optional,
   AI_API_KEY: optional, AI_BASE_URL: optional, AI_MODEL: optional,
+  // AI sales agent (Claude through Anthropic's SDK). Without a key the widget
+  // keeps the knowledge-only answer above.
+  ANTHROPIC_API_KEY: optional,
+  AI_AGENT_MODEL: z.string().trim().min(1).default('claude-opus-5-5'),
+  AI_AGENT_EFFORT: z.enum(['low', 'medium', 'high']).default('medium'),
   WIDGET_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   // 32-byte key (base64/base64url or hex) used to encrypt the recoverable copy
   // of widget session tokens. Required in production.

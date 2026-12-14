@@ -874,6 +874,9 @@ export const useChatBot = ({
         )
         if (data.flowCompleted) {
           setStatus('CLOSED')
+        } else if (data.room?.status === 'WAITING_AGENT') {
+          // The AI agent handed the chat to the sales team.
+          setStatus('WAITING_AGENT')
         }
       } catch {
         setOnChats((prev) => prev.filter((m) => m !== userMsg))

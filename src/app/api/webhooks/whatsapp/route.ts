@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, after } from 'next/server'
 import { getEnv } from '@/env'
 import { logger } from '@/lib/logger'
 import {
@@ -10,6 +10,16 @@ import {
   processInboundEvent,
   recordWhatsAppEvent,
 } from '@/server/communications/whatsapp/inbound-events'
+import { replyOnWhatsAppRooms } from '@/server/agent/whatsapp'
+
+/** after() needs a request scope; outside one (scripts, tests) run detached. */
+function afterResponse(task: () => Promise<void>) {
+  try {
+    after(task)
+  } catch {
+    void task()
+  }
+}
 
 const MAX_BODY_BYTES = 1024 * 1024
 
@@ -61,10 +71,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, queued: true }, { headers: { 'Cache-Control': 'no-store' } })
     }
     const result = await processInboundEvent(eventId)
-    return NextResponse.json({ ok: true, ...result }, { headers: { 'Cache-Control': 'no-store' } })
+    const { agentRoomIds = [], ...counts } = result ?? {}
+    // AI replies can take seconds; Meta gets its 200 first.
+    if (agentRoomIds.length) afterResponse(() => replyOnWhatsAppRooms(agentRoomIds))
+    return NextResponse.json({ ok: true, ...counts }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     // No payload data is logged: provider messages can contain personal data.
     logWebhookError(error)
     return NextResponse.json({ ok: false, error: 'PROCESSING_FAILED' }, { status: 500 })
   }
 }
+
+// The AI sales agent can take several model calls per message.
+export const maxDuration = 60

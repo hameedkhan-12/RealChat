@@ -163,6 +163,7 @@ docs/
 - [Background jobs](docs/BACKGROUND_JOBS.md) — Postgres job queue, worker process and the WhatsApp inbound path
 - [Connecting WhatsApp numbers](docs/WHATSAPP_ONBOARDING.md) — Several numbers per domain and Embedded Signup v4
 - [CRM webhooks](docs/WEBHOOKS.md) — Send leads, stage changes, bookings and handoffs to an outside CRM
+- [AI sales agent](docs/AI_AGENT.md) — Answers, qualifies, books visits and hands off on the website and WhatsApp
 - [Security](SECURITY.md) — Authentication, authorization, tenant isolation, rate limiting, vulnerability reporting
 
 

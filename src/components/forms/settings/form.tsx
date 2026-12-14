@@ -13,6 +13,7 @@ import { Loader } from '@/components/loader'
 import { CommunicationSettings } from './communication-settings'
 import { VisitorOptionsSettings } from './visitor-options'
 import { CrmWebhooks } from './crm-webhooks'
+import { AiAgentSettings } from './ai-agent'
 
 const WelcomeMessage = dynamic(() => import('./greetings-message').then((m) => m.default), { ssr: false })
 
@@ -93,6 +94,9 @@ const SettingsForm = ({ id, name, chatBot, role = 'AGENT', notifications, whatsa
             offlineMessage: chatBot?.offlineMessage ?? null,
           }}
         />
+      </div>
+      <div className="pt-6 border-t">
+        <AiAgentSettings domainId={id} canEdit={role === 'OWNER'} />
       </div>
       {role === 'OWNER' && (
         <div className="pt-6 border-t">
