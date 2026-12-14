@@ -11,6 +11,7 @@ import dynamic from 'next/dynamic'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/loader'
 import { CommunicationSettings } from './communication-settings'
+import { VisitorOptionsSettings } from './visitor-options'
 
 const WelcomeMessage = dynamic(() => import('./greetings-message').then((m) => m.default), { ssr: false })
 
@@ -26,6 +27,10 @@ type Props = {
     background?: string | null
     primaryColor?: string | null
     textColor?: string | null
+    startMenuEnabled?: boolean
+    bookingEnabled?: boolean
+    handoffEnabled?: boolean
+    offlineMessage?: string | null
   } | null
   role?: 'OWNER' | 'AGENT'
   notifications?: {
@@ -75,6 +80,18 @@ const SettingsForm = ({ id, name, chatBot, role = 'AGENT', notifications, whatsa
             <BotLivePreview domainName={name} botIcon={icon} themeColor={currentTheme} textColor={currentTextColor} welcomeMessage={currentWelcome} />
           </div>
         </div>
+      </div>
+      <div className="pt-6 border-t">
+        <VisitorOptionsSettings
+          domainId={id}
+          canEdit={role === 'OWNER'}
+          initial={{
+            startMenuEnabled: chatBot?.startMenuEnabled ?? true,
+            bookingEnabled: chatBot?.bookingEnabled ?? true,
+            handoffEnabled: chatBot?.handoffEnabled ?? true,
+            offlineMessage: chatBot?.offlineMessage ?? null,
+          }}
+        />
       </div>
       {notifications && (
         <div className="pt-6 border-t">

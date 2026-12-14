@@ -86,7 +86,8 @@ describe('GET /api/widget/config', () => {
       showPoweredBy: false,
       launcherLabel: 'Chat with us',
     })
-    expect(json.features).toEqual({ questionnaire: true, handoff: false, booking: false })
+    // startMenuEnabled defaults on, and the flow has steps to offer.
+    expect(json.features).toEqual({ questionnaire: true, handoff: false, booking: false, startMenu: true })
     expect(json.turnstile).toEqual({ enabled: false, siteKey: null })
     expect(json.flow.steps[0].options).toEqual([])
     expect(json.flow.steps[1].options).toEqual(['sales', 'support'])

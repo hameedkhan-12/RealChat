@@ -514,4 +514,82 @@ describe('useChatBot session orchestrator', () => {
     expect(pusher.connectionHandlers.get('connected')?.size ?? 0).toBe(0)
     expect(pusher.disconnect).toHaveBeenCalled()
   })
+
+  describe('start menu and out-of-hours callback', () => {
+    const menuConfig = () =>
+      jsonResponse(
+        baseConfig({
+          features: { questionnaire: true, handoff: true, booking: true, startMenu: true },
+          flow: { version: 1, steps: [{ key: 'type', question: 'House or apartment?', type: 'TEXT', required: true, options: [] }] },
+        })
+      )
+    const freshConsent = { ...restoredPayload, currentStepKey: null, flowCompleted: false }
+
+    it('shows the menu until the visitor starts the questions', async () => {
+      restoreSession()
+      const fetchMock = installFetch({
+        config: menuConfig,
+        messages: () => jsonResponse(freshConsent),
+        message: () =>
+          jsonResponse({
+            ok: true,
+            messages: [{ id: 'p1', content: 'House or apartment?' }],
+            currentStep: { key: 'type', question: 'House or apartment?', options: [] },
+            flowCompleted: false,
+          }),
+      })
+      const { result } = renderChat()
+      await waitFor(() => expect(result.current.startMenuVisible).toBe(true))
+
+      await act(async () => {
+        await result.current.startFlow()
+      })
+      const body = JSON.parse(messagePosts(fetchMock).at(-1)[1].body)
+      expect(body).toEqual({ kind: 'START_FLOW' })
+      expect(result.current.currentStepKey).toBe('type')
+      expect(result.current.startMenuVisible).toBe(false)
+      expect(result.current.onChats.map((m) => m.content)).toEqual(['House or apartment?'])
+    })
+
+    it('hides the menu when the business turned it off', async () => {
+      restoreSession()
+      installFetch({ messages: () => jsonResponse(freshConsent) })
+      const { result } = renderChat()
+      await waitFor(() => expect(result.current.sessionToken).toBe('stored-token'))
+      expect(result.current.startMenuVisible).toBe(false)
+    })
+
+    it('shows the offline message and offers a callback out of hours', async () => {
+      restoreSession()
+      const fetchMock = installFetch({ config: menuConfig, messages: () => jsonResponse(freshConsent) })
+      const base = fetchMock.getMockImplementation() as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+      fetchMock.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/api/widget/handoff')) {
+          return jsonResponse({ ok: true, status: 'WAITING_AGENT', offline: true, offlineMessage: 'We open at 10.', hasPhone: false })
+        }
+        if (url.includes('/api/widget/callback')) {
+          return jsonResponse({ ok: true, messages: [{ id: 'cb1', senderType: 'BOT', content: "Thanks! We'll call you back." }] })
+        }
+        return base(input, init)
+      }) as any)
+      const { result } = renderChat()
+      await waitFor(() => expect(result.current.sessionToken).toBe('stored-token'))
+
+      await act(async () => {
+        await result.current.requestHandoff()
+      })
+      expect(result.current.onChats.some((m) => m.content === 'We open at 10.')).toBe(true)
+      expect(result.current.callbackOffered).toBe(true)
+
+      let saved = false
+      await act(async () => {
+        saved = await result.current.requestCallback({ phone: '+923001234567', name: 'Ayesha' })
+      })
+      expect(saved).toBe(true)
+      expect(result.current.callbackOffered).toBe(false)
+      const call = (fetchMock.mock.calls as any[]).find(([u]) => String(u).includes('/api/widget/callback'))!
+      expect(JSON.parse((call[1] as RequestInit).body as string)).toEqual({ phone: '+923001234567', name: 'Ayesha' })
+    })
+  })
 })

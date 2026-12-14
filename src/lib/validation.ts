@@ -106,7 +106,15 @@ export const MessageBody = z.discriminatedUnion('kind', [
     idempotencyKey: z.string().trim().min(1).max(128).optional(),
   }),
   z.object({ kind: z.literal('QUESTION'), content: z.string().trim().min(1).max(2000), locale: z.string().min(2).max(10).optional() }),
+  // Start the guided questions from the start menu.
+  z.object({ kind: z.literal('START_FLOW') }),
 ])
+
+/** A visitor who reached the team out of hours asks to be called back. */
+export const CallbackBody = z.object({
+  name: NameSchema.optional(),
+  phone: PhoneSchema,
+})
 
 export const HandoffBody = z.object({ reason: z.string().trim().max(300).optional() })
 
@@ -260,6 +268,7 @@ export const WidgetConfigSchema = z.object({
     questionnaire: z.boolean(),
     handoff: z.boolean(),
     booking: z.boolean(),
+    startMenu: z.boolean().default(false),
   }),
   turnstile: z.object({
     enabled: z.boolean(),

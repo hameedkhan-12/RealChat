@@ -37,16 +37,40 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           data: { consentAt: new Date() },
         })
       }
-      const flowResult = await advanceFlow(client, room.domainId, room.currentStepKey, undefined)
-      if (flowResult.kind === 'config-changed') {
-        logger.warn('flow configuration changed during consent', {
-          domainId: room.domainId,
-          roomId: room.id,
-          currentStepKey: room.currentStepKey,
+      // With the start menu on, the visitor chooses first: guided questions,
+      // a booking or a person. The questionnaire starts on START_FLOW.
+      if (room.domain.chatBot?.startMenuEnabled !== false && !room.currentStepKey && !room.flowCompletedAt) {
+        return NextResponse.json({
+          ok: true,
+          room: { status: room.status },
+          messages: [],
+          currentStep: null,
+          flowCompleted: false,
+          startMenu: true,
         })
-        throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
       }
-      return await handleFlowStep(room, flowResult)
+      return await startFlow(room)
+    }
+
+    case 'START_FLOW': {
+      if (!room.consentAt) throw new HttpError(403, 'CONSENT_REQUIRED')
+      if (room.status !== 'BOT') throw new HttpError(409, 'ROOM_NOT_BOT')
+      if (room.flowCompletedAt) throw new HttpError(409, 'FLOW_ALREADY_COMPLETED')
+      // A repeated tap while the first step is showing returns that step
+      // without a second prompt.
+      if (room.currentStepKey) {
+        const steps = await getFlowStepsForTx(client, room.domainId)
+        const current = steps.find((s) => s.key === room.currentStepKey) ?? null
+        if (!current) throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
+        return NextResponse.json({
+          ok: true,
+          room: { status: room.status },
+          messages: [],
+          currentStep: toStepPayload(current),
+          flowCompleted: false,
+        })
+      }
+      return await startFlow(room)
     }
 
     case 'FLOW_ANSWER': {
@@ -600,6 +624,42 @@ async function getCompletionActions(domainId: string) {
   if (chatBot?.handoffEnabled) actions.push({ type: 'handoff', label: 'Talk to a person' })
   actions.push({ type: 'finish', label: 'No thanks' })
   return actions
+}
+
+async function startFlow(room: {
+  id: string
+  domainId: string
+  currentStepKey: string | null
+  status: string
+}): Promise<Response> {
+  const flowResult = await advanceFlow(client, room.domainId, room.currentStepKey, undefined)
+  if (flowResult.kind === 'config-changed') {
+    logger.warn('flow configuration changed during consent', {
+      domainId: room.domainId,
+      roomId: room.id,
+      currentStepKey: room.currentStepKey,
+    })
+    throw new HttpError(409, 'FLOW_CONFIGURATION_CHANGED')
+  }
+  const next = flowResult.nextStep
+  if (next && !room.currentStepKey) {
+    // Claim the first step atomically so two quick taps cannot post the
+    // opening question twice.
+    const claimed = await client.chatRoom.updateMany({
+      where: { id: room.id, currentStepKey: null, flowCompletedAt: null },
+      data: { currentStepKey: next.key, lastActivityAt: new Date() },
+    })
+    if (claimed.count === 0) {
+      return NextResponse.json({
+        ok: true,
+        room: { status: room.status },
+        messages: [],
+        currentStep: toStepPayload(next),
+        flowCompleted: false,
+      })
+    }
+  }
+  return await handleFlowStep(room, flowResult)
 }
 
 async function handleFlowStep(
