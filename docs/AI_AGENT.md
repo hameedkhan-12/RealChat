@@ -15,6 +15,26 @@ chat to the sales team when it should.
 With the agent off, or with no key, the website chat keeps the knowledge-only
 answers and WhatsApp chats go straight to the team, as before.
 
+## Pilot: going live on one website
+
+1. **Load inventory and FAQs.** On the Projects and Knowledge pages, import a CSV
+   (each page has a template). The file is checked first and shows what it
+   would create or update and any row errors; nothing changes until you press
+   Import, and then all rows go in or none. Projects match by slug or name and
+   default to active. FAQs can use `question,answer` or `title,content`, with an
+   optional `project` (name, slug or alias) and `category`.
+2. **Follow the go-live checklist** at the top of Settings > AI sales agent:
+   provider key, projects, 10+ FAQs, working hours, team emails, test chat,
+   widget installed, agent on, and optionally WhatsApp.
+3. **Use the test chat** (owners, in the same section). It uses the real prompt,
+   tools, knowledge and the instructions in the form (even unsaved), as website
+   chat or WhatsApp. Lead saves, bookings and handoffs are simulated, so nothing
+   reaches a customer or your team. It works with the agent still off, is
+   limited to 20 messages a minute, and its usage is recorded as `preview`
+   (not counted against the monthly limit). Each step shows which tools the
+   agent called and what they returned.
+4. Turn the agent on.
+
 ## What it can do (tools)
 
 | Tool | Effect |

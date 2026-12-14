@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
+import { AiAgentTestChat } from './ai-agent-test-chat'
 import { onGetAiAgentSettings, onUpdateAiAgentSettings, type AiAgentOverview } from '@/actions/ai-agent'
 
 type Props = { domainId: string; canEdit: boolean }
@@ -54,6 +55,25 @@ export function AiAgentSettings({ domainId, canEdit }: Props) {
           Answers visitors on the website and WhatsApp in Urdu, English or Roman Urdu, using only your knowledge and
           projects. It collects their needs and contact details, books visits and hands the chat to your team when needed.
         </p>
+      </div>
+      <div className="rounded-md border p-3" aria-labelledby="ai-golive-title">
+        <h4 id="ai-golive-title" className="text-sm font-semibold">
+          Go-live checklist ({data.checks.filter((c) => c.done).length}/{data.checks.length})
+        </h4>
+        <ul className="mt-2 flex flex-col gap-1.5 text-sm">
+          {data.checks.map((c) => (
+            <li key={c.key} className="flex gap-2">
+              <span aria-hidden className={c.done ? 'text-green-600' : c.required ? 'text-destructive' : 'text-muted-foreground'}>
+                {c.done ? '✓' : c.required ? '!' : '○'}
+              </span>
+              <span>
+                <span className={c.done ? '' : 'font-medium'}>{c.label}</span>
+                <span className="sr-only">{c.done ? ' (done)' : c.required ? ' (required)' : ' (recommended)'}</span>
+                {!c.done && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
       {!data.configured && (
         <p role="note" className="text-sm rounded-md border p-3">
@@ -121,6 +141,7 @@ export function AiAgentSettings({ domainId, canEdit }: Props) {
           </dd>
         </div>
       </dl>
+      {canEdit && <AiAgentTestChat domainId={domainId} instructions={data.instructions} configured={data.configured} />}
       {canEdit && (
         <div className="flex items-center gap-3">
           <Button type="button" onClick={() => void save()} disabled={saving}>
