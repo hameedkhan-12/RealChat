@@ -6,6 +6,8 @@ import { client } from '@/lib/prisma'
 import { requestHandoff } from '@/server/conversation-ownership'
 import { enqueueBusinessNotifications } from '@/server/communications/communication.service'
 import { logger } from '@/lib/logger'
+import { emitWebhookEvent } from '@/server/webhooks/emit'
+import { roomSnapshot } from '@/server/webhooks/payloads'
 
 export const POST = handle(async (req: Request): Promise<NextResponse> => {
   assertSameOrigin(req)
@@ -23,6 +25,23 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   // A record is created only on the transition that actually created the
   // request; repeated requests cannot duplicate the notification. Delivery is
   // handled by the communications worker, never inline in this request.
+  if (result.transitioned) {
+    try {
+      await client.$transaction((tx) =>
+        emitWebhookEvent(tx, {
+          domainId: room.domainId,
+          type: 'handoff.requested',
+          occurrenceKey: `${room.id}:${Date.now()}`,
+          build: () => roomSnapshot(tx, room.id),
+        })
+      )
+    } catch (error) {
+      logger.warn('handoff webhook enqueue failed', {
+        roomId: room.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
   if (result.transitioned && room.customer) {
     try {
       await enqueueBusinessNotifications(client, {

@@ -1,3 +1,5 @@
+import { emitWebhookEvent } from '@/server/webhooks/emit'
+import { leadSnapshot } from '@/server/webhooks/payloads'
 import { randomUUID } from 'crypto'
 import type { Prisma, LeadStatus, DomainMemberRole } from '@prisma/client'
 import { client } from '@/lib/prisma'
@@ -147,6 +149,12 @@ export async function ensureLeadForRoom(db: LeadDb, roomId: string) {
       email: room.customer.email,
       phone: room.customer.phone,
     })
+    await emitWebhookEvent(db, {
+      domainId: room.domainId,
+      type: 'lead.created',
+      occurrenceKey: lead.id,
+      build: () => leadSnapshot(db, lead.id),
+    })
     return lead
   } catch (error) {
     if (isUniqueConstraintError(error)) {
@@ -254,6 +262,16 @@ export async function changeLeadStatus(input: ChangeLeadStatusInput) {
         type: 'STATUS_CHANGED',
         note: input.note?.trim() || null,
         metadata: { fromStatus: lead.status, toStatus: input.status },
+      },
+    })
+
+    await emitWebhookEvent(tx, {
+      domainId: input.domainId,
+      type: 'lead.status_changed',
+      occurrenceKey: history.id,
+      build: async () => {
+        const snapshot = await leadSnapshot(tx, lead.id)
+        return snapshot && { ...snapshot, change: { from: lead.status, to: input.status, note: input.note?.trim() || null } }
       },
     })
 

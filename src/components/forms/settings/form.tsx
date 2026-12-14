@@ -11,6 +11,7 @@ import dynamic from 'next/dynamic'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/loader'
 import { CommunicationSettings } from './communication-settings'
+import { CrmWebhooks } from './crm-webhooks'
 
 const WelcomeMessage = dynamic(() => import('./greetings-message').then((m) => m.default), { ssr: false })
 
@@ -76,6 +77,11 @@ const SettingsForm = ({ id, name, chatBot, role = 'AGENT', notifications, whatsa
           </div>
         </div>
       </div>
+      {role === 'OWNER' && (
+        <div className="pt-6 border-t">
+          <CrmWebhooks domainId={id} />
+        </div>
+      )}
       {notifications && (
         <div className="pt-6 border-t">
           <CommunicationSettings

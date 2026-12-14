@@ -29,6 +29,8 @@ vi.mock('@/lib/prisma', () => ({
       findUnique: vi.fn(async () => ({ notificationEmails: [], notifyNewLeadEmail: true })),
     },
     whatsAppConfig: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
+    // No CRM endpoints subscribed: lead creation emits no webhook deliveries.
+    webhookEndpoint: { findMany: vi.fn(async () => []) },
     communicationDelivery: { createMany: vi.fn(async () => ({ count: 0 })) },
     $queryRaw: vi.fn(async () => [
       {
