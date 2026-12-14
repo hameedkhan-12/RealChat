@@ -9,12 +9,14 @@ import { logger } from '@/lib/logger'
 import { client } from '@/lib/prisma'
 import { TASKS } from '@/server/jobs/queue'
 import { processInboundEvent } from '@/server/communications/whatsapp/inbound-events'
+import { replyOnWhatsAppRooms } from '@/server/agent/whatsapp'
 
 const taskList: TaskList = {
   [TASKS.whatsappInbound]: async (payload) => {
     const { eventId } = payload as { eventId?: unknown }
     if (typeof eventId !== 'string') throw new Error('whatsapp.inbound job without eventId')
-    await processInboundEvent(eventId)
+    const result = await processInboundEvent(eventId)
+    if (result?.agentRoomIds.length) await replyOnWhatsAppRooms(result.agentRoomIds)
   },
 }
 

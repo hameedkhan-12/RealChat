@@ -16,6 +16,7 @@
     "worker:migrate": "graphile-worker --schema-only"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@clerk/nextjs": "^6.39.8",
     "@fontsource/plus-jakarta-sans": "^5.3.0",
     "@hookform/error-message": "^2.0.1",

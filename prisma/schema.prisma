@@ -395,6 +395,7 @@ model Domain {
   whatsAppTemplates       WhatsAppTemplate[]
   webhookEndpoints        WebhookEndpoint[]
   webhookDeliveries       WebhookDelivery[]
+  aiUsageEvents           AiUsageEvent[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -416,27 +417,35 @@ model DomainMember {
 }
 
 model ChatBot {
-  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId         String         @unique @db.Uuid
-  botName          String?
-  welcomeMessage   String?
-  avatarUrl        String?
-  primaryColor     String?
-  textColor        String?
-  position         WidgetPosition @default(BOTTOM_RIGHT)
-  launcherLabel    String?
-  fontFamily       String?
-  borderRadius     BorderRadius   @default(MD)
-  privacyPolicyUrl String?
-  consentText      String?
-  offlineMessage   String?
-  showPoweredBy    Boolean        @default(true)
-  bookingEnabled   Boolean        @default(true)
-  handoffEnabled   Boolean        @default(true)
+  id                       String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId                 String         @unique @db.Uuid
+  botName                  String?
+  welcomeMessage           String?
+  avatarUrl                String?
+  primaryColor             String?
+  textColor                String?
+  position                 WidgetPosition @default(BOTTOM_RIGHT)
+  launcherLabel            String?
+  fontFamily               String?
+  borderRadius             BorderRadius   @default(MD)
+  privacyPolicyUrl         String?
+  consentText              String?
+  offlineMessage           String?
+  showPoweredBy            Boolean        @default(true)
+  bookingEnabled           Boolean        @default(true)
+  handoffEnabled           Boolean        @default(true)
   /// Open the chat with a choice (guided questions, book a visit, talk to a
   /// person) instead of starting the questionnaire straight away.
-  startMenuEnabled Boolean        @default(true)
-  helpdesk         Boolean        @default(false)
+  startMenuEnabled         Boolean        @default(true)
+  helpdesk                 Boolean        @default(false)
+  /// The AI sales agent answers, qualifies, books and hands off. Off: the
+  /// knowledge-only answer is used.
+  aiAgentEnabled           Boolean        @default(false)
+  /// Agent replies allowed per calendar month (UTC); past it, the visitor is
+  /// offered a person instead.
+  aiAgentMonthlyReplyLimit Int            @default(1000)
+  /// Extra instructions from the owner (tone, what to push, what to avoid).
+  aiAgentInstructions      String?
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 }
@@ -1188,5 +1197,27 @@ model WebhookDelivery {
 
   @@index([status, nextAttemptAt])
   @@index([endpointId, createdAt])
+  @@index([domainId, createdAt])
+}
+
+/// One AI agent reply (or attempt), for metering and limits.
+model AiUsageEvent {
+  id               String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId         String              @db.Uuid
+  roomId           String?             @db.Uuid
+  channel          ConversationChannel
+  provider         String
+  model            String
+  inputTokens      Int                 @default(0)
+  outputTokens     Int                 @default(0)
+  cacheReadTokens  Int                 @default(0)
+  cacheWriteTokens Int                 @default(0)
+  toolCalls        Int                 @default(0)
+  /// replied | handoff | refusal | error
+  outcome          String
+  createdAt        DateTime            @default(now())
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
   @@index([domainId, createdAt])
 }

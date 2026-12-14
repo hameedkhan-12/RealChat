@@ -19,6 +19,8 @@ import { resetEnvCacheForTests } from '@/env'
 import { runMigrations, runOnce } from 'graphile-worker'
 import { processInboundEvent } from '@/server/communications/whatsapp/inbound-events'
 import { TASKS } from '@/server/jobs/queue'
+import { setAgentProviderForTests } from '@/server/agent/run'
+import { replyOnWhatsAppRooms } from '@/server/agent/whatsapp'
 import { uid, seedDomain, seedUser, seedDomainMember, seedCustomer, seedRoom, seedLead, cleanup } from './seed'
 
 const PHONE_ID = '123456789012345'
@@ -199,6 +201,56 @@ describe('WhatsApp Business Platform (real PostgreSQL)', () => {
     })
     expect(alerts).toHaveLength(1)
     expect(alerts[0].recipient).toBe('sales@example.com')
+  })
+
+  it('with the AI agent on, starts new chats with the agent and sends its reply on WhatsApp', async () => {
+    const domain = await seedDomain()
+    await setupOwner(domain.id)
+    await enableWhatsApp(domain.id)
+    await client.chatBot.create({ data: { domainId: domain.id, aiAgentEnabled: true } })
+    setAgentProviderForTests({
+      name: 'fake',
+      model: 'fake-model',
+      start: () => ({
+        next: async () => ({
+          stop: 'end' as const,
+          text: 'Assalam o Alaikum Jane! Villa kis area mein chahiye?',
+          toolCalls: [],
+          usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          model: 'fake-model',
+        }),
+      }),
+    })
+    try {
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messages: [{ id: 'wamid.ai.1' }] }), { status: 200 }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const res = await POST(signedRequest(JSON.stringify(inboundPayload('wamid.inbound.ai'))))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.inboundMessages).toBe(1)
+      expect(body.agentRoomIds).toBeUndefined()
+
+      const room = await client.chatRoom.findFirstOrThrow({ where: { domainId: domain.id, channel: 'WHATSAPP' } })
+      expect(room.status).toBe('BOT')
+      // The bot answers first: the team is not alerted for every message.
+      expect(await client.communicationDelivery.count({ where: { domainId: domain.id, eventType: 'HANDOFF_REQUESTED' } })).toBe(0)
+
+      // The route runs the reply after responding (detached outside Next).
+      await vi.waitFor(async () => {
+        const replies = await client.chatMessage.findMany({ where: { chatRoomId: room.id, kind: 'AI_AGENT' } })
+        expect(replies).toHaveLength(1)
+        expect(replies[0]).toMatchObject({ senderType: 'BOT', deliveryStatus: 'SENT', providerMessageId: 'wamid.ai.1' })
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      // A retry with nothing new from the customer sends nothing.
+      await replyOnWhatsAppRooms([room.id])
+      expect(await client.chatMessage.count({ where: { chatRoomId: room.id, kind: 'AI_AGENT' } })).toBe(1)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      setAgentProviderForTests(undefined)
+    }
   })
 
   it('stores every verified webhook as an InboundEvent and marks it processed inline', async () => {
