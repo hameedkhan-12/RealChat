@@ -738,3 +738,27 @@ export const onDeleteFlowStep = async (domainId: string, stepId: string): Promis
 }
 
 
+
+const VisitorOptionsSchema = z.object({
+  startMenuEnabled: z.boolean(),
+  bookingEnabled: z.boolean(),
+  handoffEnabled: z.boolean(),
+  offlineMessage: z.string().trim().max(500).nullable(),
+})
+export type VisitorOptions = z.infer<typeof VisitorOptionsSchema>
+
+/** OWNER: what website visitors can choose in the chat widget. */
+export const onUpdateVisitorOptions = async (domainId: string, input: VisitorOptions) => {
+  return action(async () => {
+    await requireDomainAccess(z.string().uuid().parse(domainId), 'OWNER')
+    const data = VisitorOptionsSchema.parse(input)
+    const values = { ...data, offlineMessage: data.offlineMessage || null }
+    const bot = await client.chatBot.upsert({
+      where: { domainId },
+      create: { domainId, ...values },
+      update: values,
+      select: { startMenuEnabled: true, bookingEnabled: true, handoffEnabled: true, offlineMessage: true },
+    })
+    return bot
+  })
+}

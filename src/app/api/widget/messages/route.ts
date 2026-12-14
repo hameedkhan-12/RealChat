@@ -26,6 +26,7 @@ export const GET = handle(async (req: Request) => {
       status: room.status,
       consentGiven: Boolean(room.consentAt),
       currentStepKey: room.currentStepKey,
+      flowCompleted: room.flowCompletedAt != null,
       messages: messages.map((m) => ({
         id: m.id,
         role: m.senderType === 'VISITOR' ? 'user' : m.senderType === 'AGENT' ? 'agent' : 'assistant',

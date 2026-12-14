@@ -18,6 +18,13 @@ export type Strings = {
   noThanks: string
   imageUploaded: string
   pleaseChooseOption: string
+  startMenuPrompt: string
+  findAProperty: string
+  bookAVisit: string
+  callbackPrompt: string
+  callbackName: string
+  callbackPhone: string
+  callbackSubmit: string
 }
 
 export const STRINGS: Record<Lang, Strings> = {
@@ -39,6 +46,13 @@ export const STRINGS: Record<Lang, Strings> = {
     noThanks: 'No thanks',
     imageUploaded: 'Image uploaded',
     pleaseChooseOption: 'Please choose an option',
+    startMenuPrompt: 'What would you like to do?',
+    findAProperty: 'Find a property',
+    bookAVisit: 'Book a visit',
+    callbackPrompt: 'Leave your number and we will call you back.',
+    callbackName: 'Your name',
+    callbackPhone: 'Phone number',
+    callbackSubmit: 'Call me back',
   },
   ar: {
     welcome: 'مرحباً! كيف يمكننا مساعدتك اليوم؟',
@@ -58,6 +72,13 @@ export const STRINGS: Record<Lang, Strings> = {
     noThanks: 'لا شكراً',
     imageUploaded: 'تم رفع الصورة',
     pleaseChooseOption: 'الرجاء اختيار خيار',
+    startMenuPrompt: 'ماذا تود أن تفعل؟',
+    findAProperty: 'ابحث عن عقار',
+    bookAVisit: 'احجز زيارة',
+    callbackPrompt: 'اترك رقمك وسنتصل بك.',
+    callbackName: 'اسمك',
+    callbackPhone: 'رقم الهاتف',
+    callbackSubmit: 'اتصلوا بي',
   },
 }
 
