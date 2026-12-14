@@ -393,6 +393,8 @@ model Domain {
   communicationDeliveries CommunicationDelivery[]
   whatsAppConfigs         WhatsAppConfig[]
   whatsAppTemplates       WhatsAppTemplate[]
+  webhookEndpoints        WebhookEndpoint[]
+  webhookDeliveries       WebhookDelivery[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -1124,4 +1126,67 @@ model DomainInvite {
   @@index([domainId])
   @@index([email])
   @@index([expiresAt])
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+}
+
+/// An outside system (a CRM, Zapier, Make, a custom API) that receives
+/// signed HTTPS POSTs when leads, bookings and handoffs happen.
+model WebhookEndpoint {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId            String    @db.Uuid
+  url                 String
+  description         String?
+  /// Event types this endpoint receives, e.g. "lead.created".
+  events              String[]
+  /// Signing secret, encrypted with the domain's secret box. Shown once.
+  secretCiphertext    String
+  isActive            Boolean   @default(true)
+  /// Set when the endpoint was switched off automatically.
+  disabledReason      String?
+  consecutiveFailures Int       @default(0)
+  lastSuccessAt       DateTime?
+  lastFailureAt       DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  domain     Domain            @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  deliveries WebhookDelivery[]
+
+  @@index([domainId, isActive])
+}
+
+/// One event for one endpoint. The payload is a snapshot taken when the
+/// event happened, so a retry sends exactly what the first attempt sent.
+model WebhookDelivery {
+  id             String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId       String                @db.Uuid
+  endpointId     String                @db.Uuid
+  /// Shared by every endpoint that received the same event.
+  eventId        String                @db.Uuid
+  eventType      String
+  payload        Json
+  status         WebhookDeliveryStatus @default(PENDING)
+  attempts       Int                   @default(0)
+  nextAttemptAt  DateTime?
+  lastStatusCode Int?
+  lastError      String?
+  deliveredAt    DateTime?
+  /// endpointId + the business occurrence, so a retried request cannot
+  /// enqueue the same event twice.
+  idempotencyKey String                @unique
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  domain   Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  endpoint WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([endpointId, createdAt])
+  @@index([domainId, createdAt])
 }

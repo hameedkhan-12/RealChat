@@ -7,6 +7,7 @@ import {
   processPendingDeliveries,
   type ProcessResult,
 } from '@/server/communications/communication.service'
+import { processWebhookDeliveries, type WebhookProcessResult } from '@/server/webhooks/deliver'
 
 async function runCommunications(req: Request) {
   const auth = req.headers.get('authorization') || ''
@@ -43,8 +44,17 @@ async function runCommunications(req: Request) {
     })
   }
 
+  let webhooks: WebhookProcessResult = empty
+  try {
+    webhooks = await processWebhookDeliveries({ now })
+  } catch (error) {
+    logger.error('webhook delivery worker failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+
   return NextResponse.json(
-    { ok: true, remindersQueued: reminders, email, whatsapp },
+    { ok: true, remindersQueued: reminders, email, whatsapp, webhooks },
     { headers: { 'Cache-Control': 'no-store' } }
   )
 }

@@ -2,6 +2,8 @@ import type { Prisma } from '@prisma/client'
 import { DEFAULT_AVAILABILITY_RULES } from '@/lib/availability'
 import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
+import { emitWebhookEvent } from '@/server/webhooks/emit'
+import { bookingSnapshot } from '@/server/webhooks/payloads'
 import {
   getLocalDateParts,
   localToUTC,
@@ -442,6 +444,17 @@ export async function createBookingAtomic(input: {
     await tx.chatRoom.update({
       where: { id: input.chatRoomId },
       data: { lastActivityAt: new Date() },
+    })
+
+    await emitWebhookEvent(tx, {
+      domainId: input.domainId,
+      type: 'booking.created',
+      occurrenceKey: booking.id,
+      build: async () => {
+        const snapshot = await bookingSnapshot(tx, booking.id)
+        const lead = await tx.lead.findUnique({ where: { roomId: input.chatRoomId }, select: { id: true } })
+        return snapshot && { ...snapshot, conversationId: input.chatRoomId, leadId: lead?.id ?? null }
+      },
     })
 
     return { booking, customer, domainConfig, endsAt }

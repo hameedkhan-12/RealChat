@@ -34,6 +34,9 @@ const schema = z.object({
   NEXT_PUBLIC_META_APP_ID: z.string().trim().regex(/^\d{5,25}$/).optional(),
   NEXT_PUBLIC_WHATSAPP_ES_CONFIG_ID: z.string().trim().regex(/^\d{5,25}$/).optional(),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(10),
+  // CRM webhooks only reach public HTTPS hosts. `true` also allows http and
+  // private/loopback addresses, for local development against a test server.
+  WEBHOOKS_ALLOW_PRIVATE_URLS: z.enum(['true', 'false']).default('false'),
   // Optional dedicated key for encrypted provider credentials. Falls back to a
   // key derived from WIDGET_SESSION_TOKEN_KEY.
   COMMUNICATION_SECRET_KEY: optional,
