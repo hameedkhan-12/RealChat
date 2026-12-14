@@ -6,6 +6,8 @@ import { requireDomainAccess } from '@/lib/auth'
 import { action } from '@/lib/action'
 import { HttpError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
+import { slugify } from '@/lib/slug'
+import { importProjects } from '@/server/imports'
 import {
   RealEstateProjectInputSchema,
   RealEstateProjectSlugSchema,
@@ -15,18 +17,6 @@ import {
 export type ActionResult<T = unknown> =
   | { ok: true; data: T }
   | { ok: false; error: string; status?: number; issues?: { path: string; message: string }[] }
-
-/** ASCII, URL-safe slug. Non-Latin names need an explicit slug/alias. */
-function slugify(value: string): string {
-  return value
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 120)
-    .replace(/-+$/g, '')
-}
 
 function isUniqueConstraintError(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { code?: string }).code === 'P2002')
@@ -242,3 +232,11 @@ export const onRestoreRealEstateProject = async (
     return { project }
   })
 }
+
+/** OWNER only. Preview (commit false) or apply a projects CSV, all rows or none. */
+export const onImportRealEstateProjects = async (domainId: string, csv: string, commit: boolean): Promise<ActionResult> =>
+  action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    if (typeof csv !== 'string') throw new HttpError(400, 'VALIDATION')
+    return importProjects(domainId, csv, commit === true)
+  })

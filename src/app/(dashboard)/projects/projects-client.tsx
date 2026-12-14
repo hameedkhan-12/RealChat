@@ -7,7 +7,15 @@ import {
   onGetRealEstateProjects,
   onRestoreRealEstateProject,
   onUpdateRealEstateProject,
+  onImportRealEstateProjects,
 } from '@/actions/projects'
+import { CsvImport } from '@/components/imports/csv-import'
+
+const PROJECTS_TEMPLATE = [
+  'name,type,status,city,location,price_from,currency,description,aliases',
+  'Skyline Heights,residential,active,Lahore,DHA Phase 6,2.5 crore,PKR,"2 and 3 bed apartments, possession 2027",Skyline|سکائی لائن',
+  'Business Bay Tower,commercial,active,Karachi,Clifton Block 4,1.2 crore,PKR,Shops and offices on Main Boulevard,',
+].join('\n')
 
 type Project = {
   id: string
@@ -182,6 +190,18 @@ export function ProjectsClient({ domainId, canManage, initialProjects }: Props) 
 
       {message && (
         <div className="mb-4 px-3 py-2 rounded border text-sm bg-muted/50">{message}</div>
+      )}
+
+      {canManage && (
+        <div className="mb-6">
+          <CsvImport
+            noun="projects"
+            template={PROJECTS_TEMPLATE}
+            templateName="projects-template.csv"
+            run={(csv, commit) => onImportRealEstateProjects(domainId, csv, commit)}
+            onImported={() => void refresh()}
+          />
+        </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

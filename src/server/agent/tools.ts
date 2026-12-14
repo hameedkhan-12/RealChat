@@ -24,6 +24,8 @@ export type AgentContext = {
   roomId: string
   channel: AgentChannel
   now: Date
+  /** Test chat in settings: writes are simulated, nothing is saved or sent. */
+  dryRun?: boolean
 }
 
 /** What happened as a side effect, so the loop can react (stop on handoff). */
@@ -50,6 +52,8 @@ export type AgentTool<I = unknown> = {
   parse: z.ZodType<I, z.ZodTypeDef, unknown>
   /** Writes data: refused once a person has taken the conversation over. */
   mutates: boolean
+  /** What a dry run reports, so a test chat shows what would have happened. */
+  dryRunEffect?: ToolEffect
   run: (ctx: AgentContext, input: I) => Promise<{ result: unknown; effect?: ToolEffect }>
 }
 
@@ -201,6 +205,7 @@ const saveLeadDetails = defineTool({
   },
   parse: SaveLeadInput,
   mutates: true,
+  dryRunEffect: 'lead_saved',
   async run(ctx, input) {
     const { name, phone, email, project, ...qualification } = input
     const outcome = await client.$transaction(async (tx) => {
@@ -318,6 +323,7 @@ const bookVisitTool = defineTool({
     })
     .strict(),
   mutates: true,
+  dryRunEffect: 'booked',
   async run(ctx, input) {
     try {
       const { booking, timezone } = await bookVisit({
@@ -359,6 +365,7 @@ const handoffToHuman = defineTool({
   },
   parse: z.object({ reason: str(300) }).strict(),
   mutates: true,
+  dryRunEffect: 'handoff',
   async run(ctx, input) {
     const room = await client.chatRoom.findUniqueOrThrow({
       where: { id: ctx.roomId },
@@ -415,6 +422,14 @@ export async function runAgentTool(ctx: AgentContext, name: string, rawInput: un
       'INVALID_INPUT',
       parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
     )
+  }
+
+  if (tool.mutates && ctx.dryRun) {
+    return {
+      content: JSON.stringify({ ok: true, testChat: 'Simulated: nothing was saved, booked or handed off.' }),
+      isError: false,
+      effect: tool.dryRunEffect,
+    }
   }
 
   if (tool.mutates) {

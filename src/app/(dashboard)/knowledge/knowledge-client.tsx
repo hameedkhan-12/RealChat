@@ -1,6 +1,13 @@
 'use client'
 
-import { onGetKnowledgeItems, onUpsertKnowledgeItem, onDeleteKnowledgeItem } from '@/actions/knowledge'
+import { onGetKnowledgeItems, onUpsertKnowledgeItem, onDeleteKnowledgeItem, onImportKnowledgeItems } from '@/actions/knowledge'
+import { CsvImport } from '@/components/imports/csv-import'
+
+const KNOWLEDGE_TEMPLATE = [
+  'question,answer,project,category',
+  'What payment plans do you offer?,"25% down payment, the rest in 12 quarterly instalments over 3 years.",Skyline Heights,Payment',
+  'Where is your office?,"Office 12, Main Boulevard, DHA Phase 6, Lahore. Open Monday to Saturday, 10 am to 7 pm.",,Company',
+].join('\n')
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 
@@ -129,6 +136,22 @@ export function KnowledgeClient({
             <div className="text-center py-20 text-muted-foreground">
               <h2 className="text-lg font-medium mb-2">Select a website</h2>
               <p className="text-sm">Choose a domain from the dropdown to manage its knowledge base.</p>
+            </div>
+          )}
+
+          {domainId && (
+            <div className="mb-6">
+              <CsvImport
+                noun="FAQs"
+                template={KNOWLEDGE_TEMPLATE}
+                templateName="knowledge-template.csv"
+                run={(csv, commit) => onImportKnowledgeItems(domainId, csv, commit)}
+                onImported={() =>
+                  void onGetKnowledgeItems(domainId).then((r: any) => {
+                    if (r?.ok) setItems((r.data as any).items || [])
+                  })
+                }
+              />
             </div>
           )}
 

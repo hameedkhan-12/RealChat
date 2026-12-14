@@ -6,6 +6,7 @@ import { action } from '@/lib/action'
 import { HttpError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import { z } from 'zod'
+import { importKnowledge } from '@/server/imports'
 
 /**
  * KnowledgeItem vs HelpDesk relationship (documented per R8 acceptance):
@@ -128,3 +129,11 @@ export const onDeleteKnowledgeItem = async (domainId: string, itemId: string): P
     return { ok: true, data: { id: itemId } }
   })
 }
+
+/** OWNER only. Preview (commit false) or apply a knowledge/FAQ CSV, all rows or none. */
+export const onImportKnowledgeItems = async (domainId: string, csv: string, commit: boolean): Promise<ActionResult> =>
+  action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    if (typeof csv !== 'string') throw new HttpError(400, 'VALIDATION')
+    return importKnowledge(domainId, csv, commit === true)
+  })

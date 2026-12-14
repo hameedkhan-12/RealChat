@@ -4,7 +4,10 @@ import { z } from 'zod'
 import { client } from '@/lib/prisma'
 import { requireDomainAccess } from '@/lib/auth'
 import { action } from '@/lib/action'
-import { getAgentProvider, monthStart } from '@/server/agent/run'
+import { getAgentProvider, monthStart, previewSalesAgent, type AgentPreviewResult } from '@/server/agent/run'
+import { rateLimit } from '@/lib/rate-limit'
+import { goLiveChecks, type GoLiveCheck } from '@/server/agent/go-live'
+import { HttpError } from '@/lib/errors'
 
 const DomainId = z.string().uuid()
 
@@ -19,6 +22,7 @@ export type AiAgentOverview = AiAgentSettingsInput & {
   /** A provider key is set on the server. */
   configured: boolean
   model: string | null
+  checks: GoLiveCheck[]
   usage: { replies: number; handoffs: number; failures: number; inputTokens: number; outputTokens: number; cacheReadTokens: number }
 }
 
@@ -28,7 +32,7 @@ export const onGetAiAgentSettings = async (domainId: string) =>
     const id = DomainId.parse(domainId)
     await requireDomainAccess(id, 'AGENT')
     const since = monthStart(new Date())
-    const [bot, byOutcome, tokens] = await Promise.all([
+    const [bot, byOutcome, tokens, checks] = await Promise.all([
       client.chatBot.findUnique({
         where: { domainId: id },
         select: { aiAgentEnabled: true, aiAgentMonthlyReplyLimit: true, aiAgentInstructions: true },
@@ -42,6 +46,7 @@ export const onGetAiAgentSettings = async (domainId: string) =>
         where: { domainId: id, createdAt: { gte: since } },
         _sum: { inputTokens: true, outputTokens: true, cacheReadTokens: true },
       }),
+      goLiveChecks(id),
     ])
     const count = (o: string) => byOutcome.find((g) => g.outcome === o)?._count._all ?? 0
     const provider = getAgentProvider()
@@ -51,6 +56,7 @@ export const onGetAiAgentSettings = async (domainId: string) =>
       instructions: bot?.aiAgentInstructions ?? null,
       configured: Boolean(provider),
       model: provider?.model ?? null,
+      checks,
       usage: {
         replies: count('replied'),
         handoffs: count('handoff'),
@@ -75,4 +81,36 @@ export const onUpdateAiAgentSettings = async (domainId: string, input: AiAgentSe
     }
     await client.chatBot.upsert({ where: { domainId: id }, create: { domainId: id, ...values }, update: values })
     return { saved: true }
+  })
+
+const PreviewSchema = z.object({
+  channel: z.enum(['WIDGET', 'WHATSAPP']).default('WIDGET'),
+  messages: z
+    .array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().trim().min(1).max(2000) }))
+    .min(1)
+    .max(40)
+    .refine((m) => m[m.length - 1].role === 'user', 'LAST_MESSAGE_MUST_BE_VISITOR'),
+  /** Unsaved instructions to try; omit to use the saved ones. */
+  instructions: z.string().trim().max(2000).nullable().optional(),
+})
+export type AiAgentPreviewInput = z.input<typeof PreviewSchema>
+
+/**
+ * OWNER: the test chat. Same prompt, tools and knowledge as live chats, but
+ * nothing is saved, booked or handed off, and it works with the agent off.
+ */
+export const onPreviewAiAgent = async (domainId: string, input: AiAgentPreviewInput) =>
+  action(async (): Promise<AgentPreviewResult> => {
+    const id = DomainId.parse(domainId)
+    await requireDomainAccess(id, 'OWNER')
+    const data = PreviewSchema.parse(input)
+    // Each test message is a paid model call.
+    const rl = await rateLimit(`ai-preview:${id}`, 20, 60)
+    if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
+    return previewSalesAgent({
+      domainId: id,
+      channel: data.channel,
+      transcript: data.messages,
+      instructions: data.instructions,
+    })
   })

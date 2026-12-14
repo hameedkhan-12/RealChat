@@ -2,7 +2,7 @@ import 'server-only'
 import { client } from '@/lib/prisma'
 import { getEnv } from '@/env'
 import { logger } from '@/lib/logger'
-import { AGENT_TOOLS, runAgentTool, type AgentChannel, type ToolEffect } from '@/server/agent/tools'
+import { AGENT_TOOLS, runAgentTool, type AgentChannel, type AgentContext, type ToolEffect } from '@/server/agent/tools'
 import { AnthropicProvider } from '@/server/agent/anthropic'
 import {
   addUsage,
@@ -129,27 +129,31 @@ function localNow(now: Date, timezone: string): string {
   }
 }
 
-async function buildContext(domainId: string, roomId: string, channel: AgentChannel, now: Date, instructions: string | null) {
+async function buildContext(domainId: string, roomId: string | null, channel: AgentChannel, now: Date, instructions: string | null) {
   const [domain, room, qualification] = await Promise.all([
     client.domain.findUniqueOrThrow({ where: { id: domainId }, select: { name: true, timezone: true } }),
-    client.chatRoom.findUniqueOrThrow({
-      where: { id: roomId },
-      select: {
-        project: { select: { name: true } },
-        customer: { select: { name: true, phone: true, email: true } },
-      },
-    }),
-    client.leadQualification.findUnique({
-      where: { roomId },
-      select: { propertyType: true, budget: true, purpose: true, timeline: true, contactPreference: true },
-    }),
+    roomId
+      ? client.chatRoom.findUnique({
+          where: { id: roomId },
+          select: {
+            project: { select: { name: true } },
+            customer: { select: { name: true, phone: true, email: true } },
+          },
+        })
+      : null,
+    roomId
+      ? client.leadQualification.findUnique({
+          where: { roomId },
+          select: { propertyType: true, budget: true, purpose: true, timeline: true, contactPreference: true },
+        })
+      : null,
   ])
 
   const known = Object.entries({
-    name: room.customer.name,
-    phone: room.customer.phone,
-    email: room.customer.email,
-    project: room.project?.name,
+    name: room?.customer.name,
+    phone: room?.customer.phone,
+    email: room?.customer.email,
+    project: room?.project?.name,
     ...(qualification ?? {}),
   })
     .filter(([, v]) => typeof v === 'string' && v.trim())
@@ -168,30 +172,96 @@ async function buildContext(domainId: string, roomId: string, channel: AgentChan
     .join('\n\n')
 }
 
-async function recordUsage(
-  input: { domainId: string; roomId: string; channel: AgentChannel },
-  provider: AgentProvider,
-  model: string,
-  usage: TokenUsage,
-  toolCalls: number,
-  outcome: 'replied' | 'handoff' | 'refusal' | 'error'
-) {
+type UsageOutcome = 'replied' | 'handoff' | 'refusal' | 'error' | 'preview'
+
+async function recordUsage(entry: {
+  domainId: string
+  roomId: string | null
+  channel: AgentChannel
+  provider: string
+  model: string
+  usage: TokenUsage
+  toolCalls: number
+  outcome: UsageOutcome
+}) {
+  const { usage, ...rest } = entry
   try {
-    await client.aiUsageEvent.create({
-      data: {
-        domainId: input.domainId,
-        roomId: input.roomId,
-        channel: input.channel,
-        provider: provider.name,
-        model,
-        ...usage,
-        toolCalls,
-        outcome,
-      },
-    })
+    await client.aiUsageEvent.create({ data: { ...rest, ...usage } })
   } catch (error) {
-    logger.warn('ai usage record failed', { roomId: input.roomId, error: error instanceof Error ? error.message : String(error) })
+    logger.warn('ai usage record failed', { roomId: entry.roomId, error: error instanceof Error ? error.message : String(error) })
   }
+}
+
+/** One tool call as the test chat shows it. */
+export type ToolTrace = { name: string; input: unknown; result: string; isError: boolean }
+
+type LoopResult = {
+  result: Extract<AgentRunResult, { status: 'replied' | 'failed' }>
+  trace: ToolTrace[]
+  usage: TokenUsage
+  model: string
+  toolCalls: number
+}
+
+const TRACE_RESULT_CHARS = 1500
+
+/** The provider-neutral loop: model turn → tools → model turn, at most MAX_STEPS calls. */
+async function agentLoop(
+  provider: AgentProvider,
+  ctx: AgentContext,
+  context: string,
+  transcript: TranscriptTurn[]
+): Promise<LoopResult> {
+  const session = provider.start({ system: AGENT_SYSTEM_PROMPT, context, transcript, tools: AGENT_TOOLS })
+  let usage = emptyUsage()
+  let model = provider.model
+  let toolCalls = 0
+  const effects: ToolEffect[] = []
+  const trace: ToolTrace[] = []
+  let results: ToolResultInput[] | undefined
+  const handedOff = () => effects.includes('handoff')
+  const done = (result: LoopResult['result']): LoopResult => ({ result, trace, usage, model, toolCalls })
+
+  try {
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const turn: ModelTurn = await session.next(results)
+      usage = addUsage(usage, turn.usage)
+      model = turn.model
+
+      if (turn.stop === 'tool_use' && turn.toolCalls.length) {
+        results = []
+        // Sequential on purpose: a save must land before a booking that relies on it.
+        for (const call of turn.toolCalls) {
+          const outcome = await runAgentTool(ctx, call.name, call.input)
+          if (outcome.effect) effects.push(outcome.effect)
+          results.push({ id: call.id, content: outcome.content, isError: outcome.isError })
+          trace.push({
+            name: call.name,
+            input: call.input,
+            result: outcome.content.slice(0, TRACE_RESULT_CHARS),
+            isError: outcome.isError,
+          })
+        }
+        toolCalls += turn.toolCalls.length
+        continue
+      }
+
+      if (turn.stop === 'end' && turn.text) {
+        return done({ status: 'replied', reply: turn.text, effects, handedOff: handedOff(), toolCalls, usage, model })
+      }
+      const reason = turn.stop === 'refusal' ? 'refusal' : turn.stop === 'max_tokens' ? 'max_tokens' : 'no_reply'
+      return done({ status: 'failed', reason, handedOff: handedOff() })
+    }
+    return done({ status: 'failed', reason: 'max_steps', handedOff: handedOff() })
+  } catch (error) {
+    logger.error('ai agent run failed', { roomId: ctx.roomId, error: error instanceof Error ? error.message : String(error) })
+    return done({ status: 'failed', reason: 'error', handedOff: handedOff() })
+  }
+}
+
+function usageOutcome(result: LoopResult['result']): UsageOutcome {
+  if (result.status === 'replied') return result.handedOff ? 'handoff' : 'replied'
+  return result.reason === 'refusal' ? 'refusal' : 'error'
 }
 
 /**
@@ -214,52 +284,71 @@ export async function runSalesAgent(input: AgentRunInput): Promise<AgentRunResul
     return { status: 'unavailable', reason: 'limit_reached' }
   }
 
-  const ctx = { domainId: input.domainId, roomId: input.roomId, channel: input.channel, now }
+  const ctx: AgentContext = { domainId: input.domainId, roomId: input.roomId, channel: input.channel, now }
   const [transcript, context] = await Promise.all([
     loadTranscript(input.roomId),
     buildContext(input.domainId, input.roomId, input.channel, now, bot.aiAgentInstructions),
   ])
 
-  const session = provider.start({ system: AGENT_SYSTEM_PROMPT, context, transcript, tools: AGENT_TOOLS })
-  let usage = emptyUsage()
-  let model = provider.model
-  let toolCalls = 0
-  const effects: ToolEffect[] = []
-  let results: ToolResultInput[] | undefined
-  const handedOff = () => effects.includes('handoff')
-
-  try {
-    for (let step = 0; step < MAX_STEPS; step++) {
-      const turn: ModelTurn = await session.next(results)
-      usage = addUsage(usage, turn.usage)
-      model = turn.model
-
-      if (turn.stop === 'tool_use' && turn.toolCalls.length) {
-        results = []
-        // Sequential on purpose: a save must land before a booking that relies on it.
-        for (const call of turn.toolCalls) {
-          const outcome = await runAgentTool(ctx, call.name, call.input)
-          if (outcome.effect) effects.push(outcome.effect)
-          results.push({ id: call.id, content: outcome.content, isError: outcome.isError })
-        }
-        toolCalls += turn.toolCalls.length
-        continue
-      }
-
-      if (turn.stop === 'end' && turn.text) {
-        await recordUsage(input, provider, model, usage, toolCalls, handedOff() ? 'handoff' : 'replied')
-        return { status: 'replied', reply: turn.text, effects, handedOff: handedOff(), toolCalls, usage, model }
-      }
-
-      const reason = turn.stop === 'refusal' ? 'refusal' : turn.stop === 'max_tokens' ? 'max_tokens' : 'no_reply'
-      await recordUsage(input, provider, model, usage, toolCalls, reason === 'refusal' ? 'refusal' : 'error')
-      return { status: 'failed', reason, handedOff: handedOff() }
-    }
-    await recordUsage(input, provider, model, usage, toolCalls, 'error')
-    return { status: 'failed', reason: 'max_steps', handedOff: handedOff() }
-  } catch (error) {
-    logger.error('ai agent run failed', { roomId: input.roomId, error: error instanceof Error ? error.message : String(error) })
-    await recordUsage(input, provider, model, usage, toolCalls, 'error')
-    return { status: 'failed', reason: 'error', handedOff: handedOff() }
-  }
+  const run = await agentLoop(provider, ctx, context, transcript)
+  await recordUsage({
+    domainId: input.domainId,
+    roomId: input.roomId,
+    channel: input.channel,
+    provider: provider.name,
+    model: run.model,
+    usage: run.usage,
+    toolCalls: run.toolCalls,
+    outcome: usageOutcome(run.result),
+  })
+  return run.result
 }
+
+export type AgentPreviewInput = {
+  domainId: string
+  channel: AgentChannel
+  /** The test conversation so far, ending with the tester's message. */
+  transcript: TranscriptTurn[]
+  /** Unsaved instructions from the settings form, to try before saving. */
+  instructions?: string | null
+  now?: Date
+  provider?: AgentProvider | null
+}
+
+export type AgentPreviewResult =
+  | { status: 'unavailable'; reason: 'not_configured' }
+  | (LoopResult['result'] & { trace: ToolTrace[]; usage: TokenUsage; model: string })
+
+/**
+ * The test chat in settings: the same prompt, tools and knowledge as a real
+ * conversation, but with no room, and writes (lead, booking, handoff) only
+ * simulated. Works while the agent is still off, so owners can try it before
+ * going live. Usage is metered as "preview" and does not count against the
+ * monthly reply limit.
+ */
+export async function previewSalesAgent(input: AgentPreviewInput): Promise<AgentPreviewResult> {
+  const now = input.now ?? new Date()
+  const provider = input.provider === undefined ? getAgentProvider() : input.provider
+  if (!provider) return { status: 'unavailable', reason: 'not_configured' }
+
+  const bot = await client.chatBot.findUnique({ where: { domainId: input.domainId }, select: { aiAgentInstructions: true } })
+  const instructions = input.instructions !== undefined ? input.instructions : (bot?.aiAgentInstructions ?? null)
+  const context = await buildContext(input.domainId, null, input.channel, now, instructions)
+  const ctx: AgentContext = { domainId: input.domainId, roomId: PREVIEW_ROOM_ID, channel: input.channel, now, dryRun: true }
+
+  const run = await agentLoop(provider, ctx, context, input.transcript)
+  await recordUsage({
+    domainId: input.domainId,
+    roomId: null,
+    channel: input.channel,
+    provider: provider.name,
+    model: run.model,
+    usage: run.usage,
+    toolCalls: run.toolCalls,
+    outcome: 'preview',
+  })
+  return { ...run.result, trace: run.trace, usage: run.usage, model: run.model }
+}
+
+/** A room id that never exists: read-only tools find no room and use defaults. */
+const PREVIEW_ROOM_ID = '00000000-0000-0000-0000-000000000000'
