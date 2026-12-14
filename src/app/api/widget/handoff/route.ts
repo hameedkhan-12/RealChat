@@ -6,6 +6,7 @@ import { client } from '@/lib/prisma'
 import { requestHandoff } from '@/server/conversation-ownership'
 import { enqueueBusinessNotifications } from '@/server/communications/communication.service'
 import { logger } from '@/lib/logger'
+import { isWithinOfficeHours } from '@/server/office-hours'
 import { emitWebhookEvent } from '@/server/webhooks/emit'
 import { roomSnapshot } from '@/server/webhooks/payloads'
 
@@ -59,5 +60,24 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
     }
   }
 
-  return NextResponse.json({ ok: true, chatRoomId: result.chatRoomId, status: result.status })
+  // Out of hours the request still waits for the team, but the visitor is told
+  // so and offered a callback or a booking instead of an open-ended wait.
+  let offline = false
+  try {
+    offline = !(await isWithinOfficeHours(client, room.domainId))
+  } catch (error) {
+    logger.warn('office hours check failed', {
+      roomId: room.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+
+  return NextResponse.json({
+    ok: true,
+    chatRoomId: result.chatRoomId,
+    status: result.status,
+    offline,
+    offlineMessage: offline ? room.domain.chatBot?.offlineMessage?.trim() || null : null,
+    hasPhone: Boolean(room.customer?.phone?.trim()),
+  })
 })

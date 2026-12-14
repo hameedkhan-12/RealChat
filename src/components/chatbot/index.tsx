@@ -131,7 +131,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
     flow, locale, realtimeConnected,
     bookingOpen, bookingLoading, bookingError, bookingSlots, bookingSelected,
     bookingSubmitting, bookingConfirmed, closeBooking, selectBookingSlot, submitBooking,
-    openBooking,
+    openBooking, startFlow, startMenuVisible, callbackOffered, callbackSubmitting, requestCallback,
   } = useChatBot({ publicKey, pageUrl, utm, referrer, gclid, fbclid, locale: lang })
 
   const brand = config?.brand
@@ -154,6 +154,9 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
   const [bookingName, setBookingName] = useState('')
   const [bookingEmail, setBookingEmail] = useState('')
   const [bookingPhone, setBookingPhone] = useState('')
+  const [callbackName, setCallbackName] = useState('')
+  const [callbackPhone, setCallbackPhone] = useState('')
+  const questionnaireAvailable = flow.length > 0
   const inputRef = useRef<HTMLInputElement | null>(null)
   const expanded = botOpened
   const launcherSideCls = position === 'BOTTOM_LEFT' ? 'left-4' : 'right-4'
@@ -434,6 +437,58 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                   primary
                 )
               })}
+              {startMenuVisible && (
+                <div className="flex justify-start" data-testid="start-menu">
+                  <div className={bubbleCls(false)}>
+                    {strings.startMenuPrompt}
+                    <div className="mt-2 flex flex-col gap-2">
+                      {questionnaireAvailable && (
+                        <button type="button" onClick={() => void startFlow()} className={optionCls} style={{ borderColor: primary, color: primary }}>
+                          {strings.findAProperty}
+                        </button>
+                      )}
+                      {bookingEnabled && (
+                        <button type="button" onClick={openBooking} className={optionCls} style={{ borderColor: primary, color: primary }}>
+                          {strings.bookAVisit}
+                        </button>
+                      )}
+                      {handoffEnabled && (
+                        <button type="button" onClick={requestHandoff} className={optionCls} style={{ borderColor: primary, color: primary }}>
+                          {strings.talkToAPerson}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {callbackOffered && (
+                <form
+                  className="flex justify-start"
+                  aria-label={strings.callbackSubmit}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const phone = callbackPhone.trim()
+                    if (!phone) return
+                    void requestCallback({ phone, name: callbackName.trim() || undefined })
+                  }}
+                >
+                  <div className={`${bubbleCls(false)} w-full space-y-2`}>
+                    <p>{strings.callbackPrompt}</p>
+                    <Input aria-label={strings.callbackName} placeholder={strings.callbackName} value={callbackName} onChange={(e) => setCallbackName(e.target.value)} className="bg-white text-sm" />
+                    <Input aria-label={strings.callbackPhone} placeholder="+92 300 0000000" type="tel" required value={callbackPhone} onChange={(e) => setCallbackPhone(e.target.value)} className="bg-white text-sm" />
+                    <div className="flex gap-2">
+                      <button type="submit" disabled={callbackSubmitting || !callbackPhone.trim()} className="flex-1 px-3 py-2 rounded-xl text-white text-xs font-semibold disabled:opacity-50" style={{ backgroundColor: primary }}>
+                        {callbackSubmitting ? '…' : strings.callbackSubmit}
+                      </button>
+                      {bookingEnabled && (
+                        <button type="button" onClick={openBooking} className="flex-1 px-3 py-2 rounded-xl border text-xs font-medium">
+                          {strings.bookAVisit}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </form>
+              )}
               {onAiTyping && (
                 <div className="flex justify-start">
                   <div className="bg-[#F3F4F6] px-4 py-3 rounded-2xl rounded-tl-xs text-sm text-[#18181B]">{botName} is typing…</div>

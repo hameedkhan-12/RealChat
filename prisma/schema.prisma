@@ -433,6 +433,9 @@ model ChatBot {
   showPoweredBy    Boolean        @default(true)
   bookingEnabled   Boolean        @default(true)
   handoffEnabled   Boolean        @default(true)
+  /// Open the chat with a choice (guided questions, book a visit, talk to a
+  /// person) instead of starting the questionnaire straight away.
+  startMenuEnabled Boolean        @default(true)
   helpdesk         Boolean        @default(false)
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)

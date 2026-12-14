@@ -124,7 +124,8 @@ describe('visitor-to-agent production journey (real PostgreSQL)', () => {
       await client.chatRoom.count({ where: { domainId: domain.id, idempotencyKey } }),
     ).toBe(1)
 
-    // 2. Consent + first questionnaire prompt.
+    // 2. Consent opens the start menu; choosing "Find a property" posts the
+    // first questionnaire prompt.
     const consentRes = await message(
       jsonReq(
         'http://localhost/api/widget/message',
@@ -134,6 +135,17 @@ describe('visitor-to-agent production journey (real PostgreSQL)', () => {
     )
     expect(consentRes.status).toBe(200)
     await expect(consentRes.json()).resolves.toMatchObject({
+      ok: true,
+      flowCompleted: false,
+      currentStep: null,
+      startMenu: true,
+      room: { status: 'BOT' },
+    })
+    const startRes = await message(
+      jsonReq('http://localhost/api/widget/message', { kind: 'START_FLOW' }, withToken(token)),
+    )
+    expect(startRes.status).toBe(200)
+    await expect(startRes.json()).resolves.toMatchObject({
       ok: true,
       flowCompleted: false,
       currentStep: { key: 'name' },

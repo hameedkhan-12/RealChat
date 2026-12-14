@@ -59,6 +59,14 @@ type UseChatBotReturn = {
   currentStepKey: string | null
   setConsentGiven: (v: boolean) => void
   requestHandoff: () => void
+  /** Guided questions chosen from the start menu. */
+  startFlow: () => Promise<void>
+  /** The start menu is showing: consented, nothing chosen yet. */
+  startMenuVisible: boolean
+  /** Out-of-hours handoff: offer a callback. */
+  callbackOffered: boolean
+  callbackSubmitting: boolean
+  requestCallback: (input: { name?: string; phone: string }) => Promise<boolean>
   status: ChatStatus
   acceptConsent: () => Promise<void>
   sendMessage: (text: string, answer?: string | null) => Promise<void>
@@ -93,6 +101,7 @@ type SessionRestorePayload = {
   consentGiven?: boolean
   status?: ChatStatus
   currentStepKey?: string | null
+  flowCompleted?: boolean
 }
 
 type ServerMessage = {
@@ -167,6 +176,9 @@ export const useChatBot = ({
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0)
   const [realtimeConnected, setRealtimeConnected] = useState(false)
   const handoffRequestedRef = useRef(false)
+  const [flowCompleted, setFlowCompleted] = useState(false)
+  const [callbackOffered, setCallbackOffered] = useState(false)
+  const [callbackSubmitting, setCallbackSubmitting] = useState(false)
   const [bookingOpen, setBookingOpen] = useState(false)
   const [bookingLoading, setBookingLoading] = useState(false)
   const [bookingError, setBookingError] = useState<string | null>(null)
@@ -278,6 +290,7 @@ export const useChatBot = ({
               setConsentGiven(Boolean(data.consentGiven))
               setStatus(data.status ?? 'BOT')
               setCurrentStepKey(data.currentStepKey ?? null)
+              setFlowCompleted(Boolean(data.flowCompleted))
               if (typeof window !== 'undefined') {
                 window.localStorage.setItem(roomKey, data.chatRoomId)
                 window.localStorage.removeItem(idempotencyStorageKey)
@@ -679,6 +692,7 @@ export const useChatBot = ({
 
         if (data.flowCompleted) {
           setStatus('BOT')
+          setFlowCompleted(true)
           const actionsMsg: ChatMessageType = {
             role: 'assistant',
             content: 'Thank you! How would you like to proceed?',
@@ -906,6 +920,82 @@ export const useChatBot = ({
     }
   }, [sessionToken, consentPending])
 
+  const startFlow = useCallback(async () => {
+    if (!sessionToken || flowSubmittingRef.current) return
+    flowSubmittingRef.current = true
+    setError(null)
+    setOnAiTyping(true)
+    try {
+      const res = await fetch('/api/widget/message', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'START_FLOW' }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok) {
+        setError('Could not start. Please try again.')
+        return
+      }
+      if (data.flowCompleted) {
+        // No questions configured: go straight to the next-step choices.
+        setFlowCompleted(true)
+        setOnChats((prev) => [
+          ...prev,
+          { role: 'assistant', content: 'How would you like to proceed?', widget: 'chat-ended' },
+        ])
+      }
+      if (data.currentStep?.key) setCurrentStepKey(data.currentStep.key)
+      const options = Array.isArray(data.currentStep?.options) ? data.currentStep.options : undefined
+      const incoming: ChatMessageType[] = Array.isArray(data.messages)
+        ? data.messages.map((m: any) => ({
+            id: m.id,
+            role: 'assistant' as const,
+            content: m.content,
+            createdAt: m.createdAt,
+            options,
+          }))
+        : []
+      setOnChats((prev) => {
+        const ids = new Set(prev.map((m) => m.id).filter(Boolean))
+        return [...prev, ...incoming.filter((m) => !ids.has(m.id))]
+      })
+    } catch {
+      setError('Could not start. Please try again.')
+    } finally {
+      flowSubmittingRef.current = false
+      setOnAiTyping(false)
+    }
+  }, [sessionToken])
+
+  const requestCallback = useCallback(
+    async (input: { name?: string; phone: string }) => {
+      if (!sessionToken || callbackSubmitting) return false
+      setCallbackSubmitting(true)
+      setError(null)
+      try {
+        const res = await fetch('/api/widget/callback', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        })
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data?.ok) {
+          setError(res.status === 400 ? 'Please enter a valid phone number.' : 'Could not save your number.')
+          return false
+        }
+        setCallbackOffered(false)
+        if (Array.isArray(data.messages)) setOnChats((prev) => mergeServerMessages(prev, data.messages))
+        return true
+      } catch {
+        setError('Could not save your number.')
+        return false
+      } finally {
+        setCallbackSubmitting(false)
+      }
+    },
+    [sessionToken, callbackSubmitting]
+  )
+
   const requestHandoff = async () => {
     if (!sessionToken) return
     if (status === 'CLOSED') return
@@ -922,10 +1012,12 @@ export const useChatBot = ({
         // Repeated requests must not stack duplicate confirmations.
         if (!handoffRequestedRef.current) {
           handoffRequestedRef.current = true
-          setOnChats((prev) => [
-            ...prev,
-            { role: 'assistant', content: 'A person will be with you shortly.' },
-          ])
+          const content = data.offline
+            ? data.offlineMessage ||
+              "Our team is away right now. Leave your number and we'll call you back, or book a visit."
+            : 'A person will be with you shortly.'
+          setOnChats((prev) => [...prev, { role: 'assistant', content }])
+          if (data.offline && !data.hasPhone) setCallbackOffered(true)
         }
         // Reconcile the authoritative status/messages after the transition.
         void reconcileFromServer()
@@ -934,6 +1026,14 @@ export const useChatBot = ({
       // handoff failure is non-fatal
     }
   }
+
+  const startMenuVisible =
+    Boolean(config?.features.startMenu) &&
+    consentGiven &&
+    status === 'BOT' &&
+    !currentStepKey &&
+    !flowCompleted &&
+    !onChats.some((m) => m.role === 'user')
 
   const turnstileSiteKey = config?.turnstile.siteKey ?? undefined
   const flow = config?.flow.steps ?? []
@@ -962,6 +1062,11 @@ export const useChatBot = ({
     requestHandoff,
     status,
     acceptConsent,
+    startFlow,
+    startMenuVisible,
+    callbackOffered,
+    callbackSubmitting,
+    requestCallback,
     sendMessage,
     sendQuestion,
     getValues: null as any,

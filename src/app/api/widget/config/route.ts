@@ -102,6 +102,8 @@ export const GET = handle(async (req: Request) => {
       questionnaire: true,
       handoff: b?.handoffEnabled ?? true,
       booking: b?.bookingEnabled ?? true,
+      // The menu only helps when there is something to choose between.
+      startMenu: (b?.startMenuEnabled ?? true) && (steps.length > 0 || (b?.bookingEnabled ?? true) || (b?.handoffEnabled ?? true)),
     },
     turnstile: {
       enabled: turnstileEnabled,
