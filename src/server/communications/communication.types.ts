@@ -34,6 +34,13 @@ export type DeliveryMetadata = {
   assignedByUserId?: string
   /** WhatsApp message id that triggered a handoff alert. */
   providerMessageId?: string
+  /** Lead follow-up number, from 1. */
+  step?: number
+  bookingId?: string
+  /** Which visit reminder. */
+  reminder?: '24h' | '1h'
+  /** Daily summary date in the office timezone, YYYY-MM-DD. */
+  date?: string
 }
 
 export type NotificationEvent = {

@@ -8,6 +8,9 @@ import {
   type ProcessResult,
 } from '@/server/communications/communication.service'
 import { processWebhookDeliveries, type WebhookProcessResult } from '@/server/webhooks/deliver'
+import { runLeadNurture, type NurtureRunResult } from '@/server/follow-ups/nurture'
+import { runVisitMessages, type VisitRunResult } from '@/server/follow-ups/visits'
+import { queueDailyDigests } from '@/server/follow-ups/digest'
 
 async function runCommunications(req: Request) {
   const auth = req.headers.get('authorization') || ''
@@ -29,6 +32,22 @@ async function runCommunications(req: Request) {
       error: error instanceof Error ? error.message : String(error),
     })
   }
+  // Queue first, so this pass's sends include what was just queued.
+  let nurture: NurtureRunResult | null = null
+  let visits: VisitRunResult | null = null
+  let digests = 0
+  const step = async <T>(name: string, run: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await run()
+    } catch (error) {
+      logger.error(`${name} failed`, { error: error instanceof Error ? error.message : String(error) })
+      return null
+    }
+  }
+  nurture = await step('lead follow-ups', () => runLeadNurture({ now }))
+  visits = await step('visit messages', () => runVisitMessages({ now }))
+  digests = (await step('daily digest', () => queueDailyDigests({ now }))) ?? 0
+
   try {
     email = await processPendingDeliveries({ channel: 'EMAIL', now })
   } catch (error) {
@@ -54,7 +73,7 @@ async function runCommunications(req: Request) {
   }
 
   return NextResponse.json(
-    { ok: true, remindersQueued: reminders, email, whatsapp, webhooks },
+    { ok: true, remindersQueued: reminders, nurture, visits, digests, email, whatsapp, webhooks },
     { headers: { 'Cache-Control': 'no-store' } }
   )
 }

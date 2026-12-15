@@ -1,3 +1,4 @@
+import { enrollLeadInNurture } from '@/server/follow-ups/nurture'
 import { emitWebhookEvent } from '@/server/webhooks/emit'
 import { leadSnapshot } from '@/server/webhooks/payloads'
 import { randomUUID } from 'crypto'
@@ -149,6 +150,7 @@ export async function ensureLeadForRoom(db: LeadDb, roomId: string) {
       email: room.customer.email,
       phone: room.customer.phone,
     })
+    await enrollLeadInNurture(db, lead)
     await emitWebhookEvent(db, {
       domainId: room.domainId,
       type: 'lead.created',

@@ -12,6 +12,10 @@ export type CommunicationEventType =
   | 'FOLLOW_UP_REMINDER'
   | 'VISITOR_CONFIRMATION'
   | 'HANDOFF_REQUESTED'
+  | 'LEAD_NURTURE'
+  | 'VISIT_REMINDER'
+  | 'VISIT_FOLLOW_UP'
+  | 'DAILY_DIGEST'
 
 export type CommunicationDeliveryStatus =
   | 'PENDING'
@@ -49,6 +53,12 @@ export const WHATSAPP_TEMPLATES = {
   LEAD_ASSIGNED: { name: 'lead_assigned', parameters: 3 },
   FOLLOW_UP_REMINDER: { name: 'follow_up_reminder', parameters: 3 },
   VISITOR_CONFIRMATION: { name: 'visitor_confirmation', parameters: 2 },
+  // Customer follow-ups (Marketing category in Meta): {{1}} name, {{2}} project, {{3}} company.
+  LEAD_NURTURE: { name: 'lead_follow_up', parameters: 3 },
+  // Utility: {{1}} name, {{2}} company, {{3}} date and time.
+  VISIT_REMINDER: { name: 'visit_reminder', parameters: 3 },
+  // Utility: {{1}} name, {{2}} company.
+  VISIT_FOLLOW_UP: { name: 'visit_follow_up', parameters: 2 },
 } as const
 
 export function whatsappTemplateFor(
@@ -137,4 +147,8 @@ export const EVENT_TYPE_LABELS: Record<CommunicationEventType, string> = {
   FOLLOW_UP_REMINDER: 'Follow-up reminder',
   VISITOR_CONFIRMATION: 'Visitor confirmation',
   HANDOFF_REQUESTED: 'Human handoff notification',
+  LEAD_NURTURE: 'Lead follow-up',
+  VISIT_REMINDER: 'Visit reminder',
+  VISIT_FOLLOW_UP: 'After-visit message',
+  DAILY_DIGEST: 'Daily leads summary',
 }
