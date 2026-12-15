@@ -1,6 +1,7 @@
 import { getUserAppointments } from '@/actions/appointment'
 import { getUserClients, getUserConversationStats } from '@/actions/dashboard'
 import { getDashboardOverview } from '@/actions/dashboard/overview'
+import { onGetAllAccountDomains } from '@/actions/settings'
 import { AttentionBanner, type AttentionItem } from '@/components/dashboard/attention-banner'
 import { ConversationBreakdown } from '@/components/dashboard/conversation-breakdown'
 import { Greeting } from '@/components/dashboard/greeting'
@@ -9,7 +10,7 @@ import { QuickActions } from '@/components/dashboard/quick-actions'
 import { RecentConversations } from '@/components/dashboard/recent-conversations'
 import { StatCard } from '@/components/dashboard/stat-card'
 import { UpcomingBookings } from '@/components/dashboard/upcoming-bookings'
-import InfoBar from '@/components/infobar'
+import { PageContainer } from '@/components/shell/page'
 import { buttonVariants } from '@/components/ui/button'
 import type { ConversationStats } from '@/lib/dashboard'
 import { cn } from '@/lib/utils'
@@ -32,13 +33,15 @@ import {
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
 const Page = async () => {
-  const [user, clientsRes, bookingsRes, statsRes, overviewRes] = await Promise.all([
+  const [user, clientsRes, bookingsRes, statsRes, overviewRes, account] = await Promise.all([
     currentUser(),
     getUserClients(),
     getUserAppointments(),
     getUserConversationStats(),
     getDashboardOverview(),
+    onGetAllAccountDomains(),
   ])
+  const websiteCount = account?.domains?.length ?? 0
 
   const clients = clientsRes?.ok ? (clientsRes.data as number) : 0
   const bookings = bookingsRes?.ok ? (bookingsRes.data as number) : 0
@@ -70,13 +73,13 @@ const Page = async () => {
   }
 
   return (
-    <>
-      <InfoBar />
-      <div className="chat-window h-0 w-full flex-1 overflow-y-auto">
-        <div className="w-full space-y-6 pb-10 pr-4">
+    <PageContainer>
           {/* Hero */}
           <div className="flex flex-wrap items-end justify-between gap-4">
-            <Greeting name={user?.firstName} />
+            <div>
+              <Greeting name={user?.firstName} />
+              {websiteCount > 1 && <p className="mt-1 text-sm text-muted-foreground">Figures cover all your websites.</p>}
+            </div>
             <div className="flex flex-wrap gap-2">
               <Link href="/conversations" className={cn(buttonVariants(), 'gap-2')}>
                 <FiMessageSquare className="h-4 w-4" aria-hidden /> Open inbox
@@ -99,29 +102,25 @@ const Page = async () => {
 
           <AttentionBanner items={attention} />
 
-          {/* Headline numbers */}
-          <section aria-label="Key figures" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard title="Total conversations" value={stats?.total ?? 0} icon={FiMessageSquare} tone="blue" href="/conversations" />
-            <StatCard title="Live with an agent" value={stats?.live ?? 0} icon={FiActivity} tone="green" href="/conversations" />
-            <StatCard
-              title="Waiting for an agent"
-              value={waiting}
-              icon={FiHeadphones}
-              tone="amber"
-              href="/conversations"
-              highlight={waiting > 0}
-            />
-            <StatCard title="Potential clients" value={clients} icon={FiUsers} tone="violet" href="/leads" />
-            <StatCard title="Appointments" value={bookings} icon={FiCalendar} tone="violet" href="/appointments" />
-            <StatCard title="Closed conversations" value={stats?.closed ?? 0} icon={FiCheckCircle} tone="neutral" href="/conversations" />
-            <StatCard title="Assigned to me" value={stats?.assignedToMe ?? 0} icon={FiUserCheck} tone="blue" href="/conversations" />
-            <StatCard
-              title="Overdue follow-ups"
-              value={overdue}
-              icon={FiClock}
-              tone={overdue > 0 ? 'rose' : 'neutral'}
-              href="/follow-ups"
-            />
+          {/* Headline numbers, grouped by the job they belong to */}
+          <section aria-labelledby="kpi-conversations" className="space-y-3">
+            <h2 id="kpi-conversations" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</h2>
+            <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+              <StatCard title="Waiting for an agent" value={waiting} icon={FiHeadphones} tone="amber" href="/conversations?status=WAITING_AGENT" highlight={waiting > 0} />
+              <StatCard title="Live with an agent" value={stats?.live ?? 0} icon={FiActivity} tone="green" href="/conversations?status=LIVE" />
+              <StatCard title="Assigned to me" value={stats?.assignedToMe ?? 0} icon={FiUserCheck} tone="blue" href="/conversations" />
+              <StatCard title="All conversations" value={stats?.total ?? 0} icon={FiMessageSquare} tone="neutral" href="/conversations" />
+            </div>
+          </section>
+
+          <section aria-labelledby="kpi-sales" className="space-y-3">
+            <h2 id="kpi-sales" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Sales</h2>
+            <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+              <StatCard title="Leads" value={clients} icon={FiUsers} tone="violet" href="/leads" />
+              <StatCard title="Appointments" value={bookings} icon={FiCalendar} tone="violet" href="/appointments" />
+              <StatCard title="Overdue follow-ups" value={overdue} icon={FiClock} tone={overdue > 0 ? 'rose' : 'neutral'} href="/follow-ups" />
+              <StatCard title="Closed conversations" value={stats?.closed ?? 0} icon={FiCheckCircle} tone="neutral" href="/conversations?status=CLOSED" />
+            </div>
           </section>
 
           {/* Detail panels */}
@@ -136,9 +135,7 @@ const Page = async () => {
               <LeadsSnapshot byStatus={overview?.leadsByStatus ?? {}} />
             </div>
           </div>
-        </div>
-      </div>
-    </>
+    </PageContainer>
   )
 }
 

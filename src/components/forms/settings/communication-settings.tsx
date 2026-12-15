@@ -89,7 +89,7 @@ export function CommunicationSettings({ domainId, role, notifications, whatsapp 
   return (
     <div className="flex flex-col gap-5">
       <div>
-        <h2 className="font-bold text-xl">Notifications</h2>
+        <h3 className="text-lg font-semibold">Notifications</h3>
         <p className="text-sm text-muted-foreground mt-1">
           Defaults: lead, assignment and reminder emails on; visitor confirmation and WhatsApp
           alerts off. Disabled preferences never block lead creation.

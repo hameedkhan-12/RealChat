@@ -179,14 +179,7 @@ export function ProjectsClient({ domainId, canManage, initialProjects }: Props) 
   }
 
   return (
-    <div className="p-6">
-      <div className="mb-6">
-        <h1 className="text-xl font-bold">Projects</h1>
-        <p className="text-sm text-muted-foreground">
-          Domain-scoped offerings used for project-aware answers and lead qualification.
-          {!canManage && ' Only owners can create, edit or archive projects.'}
-        </p>
-      </div>
+    <div>
 
       {message && (
         <div className="mb-4 px-3 py-2 rounded border text-sm bg-muted/50">{message}</div>

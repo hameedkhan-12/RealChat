@@ -1,7 +1,6 @@
 'use client'
 
 import { onInviteAgent, onRemoveTeamMember } from '@/actions/settings'
-import { useRouter } from 'next/navigation'
 import React, { useState } from 'react'
 
 type TeamMember = {
@@ -15,16 +14,13 @@ type TeamMember = {
 
 type TeamClientProps = {
   domainId: string
-  domains: Array<{ id: string; name: string }>
   initialMembers: TeamMember[]
 }
 
 export function TeamClient({
   domainId,
-  domains,
   initialMembers,
 }: TeamClientProps) {
-  const router = useRouter()
   const [members, setMembers] = useState<TeamMember[]>(initialMembers)
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviting, setInviting] = useState(false)
@@ -54,35 +50,8 @@ export function TeamClient({
   return (
     <>
       <div className="w-full">
-        <div className="p-6">
-          <div className="mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div>
-              <h1 className="text-xl font-bold">Team</h1>
-              <p className="text-sm text-muted-foreground">Manage agents who can take over conversations</p>
-            </div>
-            {domains.length > 1 && (
-              <select
-                defaultValue={domainId}
-                onChange={(e) => {
-                  const id = (e.target as HTMLSelectElement).value
-                  if (id) router.push(`?domain=${id}`)
-                }}
-                className="border rounded px-2 py-1.5 text-sm"
-              >
-                <option value="">Select a website</option>
-                {domains.map((d) => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          {!domainId ? (
-            <div className="text-center py-20 text-muted-foreground">
-              <h2 className="text-lg font-medium mb-2">Select a website</h2>
-              <p className="text-sm">Choose a domain to manage its team.</p>
-            </div>
-          ) : (
+        <div>
+          {!domainId ? null : (
             <>
               <form onSubmit={onInvite} className="flex gap-2 mb-6 max-w-md">
                 <input

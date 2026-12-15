@@ -1,15 +1,12 @@
-import InfoBar from '@/components/infobar'
-import React from 'react'
+import { redirect } from 'next/navigation'
+import { onGetAllAccountDomains } from '@/actions/settings'
+import { NoWebsite, PageContainer } from '@/components/shell/page'
+import { settingsSlug } from '@/constants/navigation'
+import { pickWebsite } from '@/lib/current-website'
 
-const Page = () => {
-  return (
-    <>
-      <InfoBar />
-      <div className="overflow-y-auto w-full chat-window flex-1 h-0 flex flex-col gap-10">
-        <p className="text-muted-foreground">Account settings will be available in a later phase.</p>
-      </div>
-    </>
-  )
+/** Settings belong to a website: open the current one's. */
+export default async function SettingsIndex() {
+  const website = await pickWebsite((await onGetAllAccountDomains())?.domains ?? [])
+  if (website) redirect(`/settings/${settingsSlug(website.name)}`)
+  return <PageContainer><NoWebsite /></PageContainer>
 }
-
-export default Page

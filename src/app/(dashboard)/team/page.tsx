@@ -1,39 +1,21 @@
 import { onGetAllAccountDomains, onGetDomainMembers } from '@/actions/settings'
-import InfoBar from '@/components/infobar'
+import { NoWebsite, PageContainer } from '@/components/shell/page'
+import { pickWebsite } from '@/lib/current-website'
 import { TeamClient } from './team-client'
 
-type TeamPageProps = {
-  searchParams: Promise<{ domain?: string }>
-}
+type TeamPageProps = { searchParams: Promise<{ domain?: string }> }
 
-export default async function TeamPage({
-  searchParams,
-}: TeamPageProps) {
+export default async function TeamPage({ searchParams }: TeamPageProps) {
   const sp = await searchParams
-  let domainId = typeof sp.domain === 'string' ? sp.domain : ''
+  const website = await pickWebsite((await onGetAllAccountDomains())?.domains ?? [], sp.domain)
+  if (!website) return <PageContainer><NoWebsite /></PageContainer>
 
-  const account = await onGetAllAccountDomains()
-  const domains = account?.domains ?? []
-
-  // Auto-select the user's first domain when none is specified
-  if (!domainId && domains.length > 0) {
-    domainId = domains[0].id
-  }
-
-  let members: any[] = []
-  if (domainId) {
-    const res = await onGetDomainMembers(domainId)
-    if (res?.ok) {
-      members = (res.data as any).members || []
-    }
-  }
+  const res = await onGetDomainMembers(website.id)
+  const members = res?.ok ? ((res.data as any).members ?? []) : []
 
   return (
-    <>
-      <InfoBar />
-      <div className="overflow-y-auto w-full chat-window flex-1 h-0">
-        <TeamClient key={domainId} domainId={domainId} domains={domains} initialMembers={members} />
-      </div>
-    </>
+    <PageContainer>
+      <TeamClient key={website.id} domainId={website.id} initialMembers={members} />
+    </PageContainer>
   )
 }

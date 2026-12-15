@@ -178,9 +178,12 @@ export const onGetCurrentDomainInfo = async (domain: string) => {
           background: domainRecord.chatBot.primaryColor,
         }
       : null
+    // The viewer's own role drives which sections are editable in the UI (the
+    // server actions enforce it again).
+    const role = domainRecord.members.find((m) => m.userId === dbUser.id)?.role ?? 'AGENT'
     return {
       subscription: { plan: 'STANDARD' as const },
-      domains: [{ ...domainRecord, userId: dbUser.id, products: [], chatBot }],
+      domains: [{ ...domainRecord, userId: dbUser.id, role, products: [], chatBot }],
     }
   } catch (error) {
     logger.error('onGetCurrentDomainInfo failed', { error: String(error) })
@@ -645,11 +648,11 @@ export const onExportLeadsCSV = async (domainId: string): Promise<ActionResult> 
 export const onGetEmbedConfig = async (domainId: string): Promise<ActionResult> => {
   await requireDomainAccess(domainId)
   try {
-    const domain = await client.domain.findUnique({ where: { id: domainId }, select: { id: true, publicKey: true, allowedOrigins: true, name: true } })
+    const domain = await client.domain.findUnique({ where: { id: domainId }, select: { id: true, publicKey: true, allowedOrigins: true, name: true, timezone: true } })
     if (!domain) return { ok: false, error: 'Domain not found', status: 404 }
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
     const embedScript = `<script data-key="${domain.publicKey}" data-app-url="${appUrl}" data-position="bottom-right" src="${appUrl}/embed.js"></script>`
-    return { ok: true, data: { publicKey: domain.publicKey, allowedOrigins: domain.allowedOrigins, embedScript, chatbotUrl: `${appUrl}/chatbot?key=${domain.publicKey}` } }
+    return { ok: true, data: { publicKey: domain.publicKey, allowedOrigins: domain.allowedOrigins, timezone: domain.timezone, embedScript, chatbotUrl: `${appUrl}/chatbot?key=${domain.publicKey}` } }
   } catch (error) {
     logger.error('onGetEmbedConfig failed', { error: String(error), domainId })
     return { ok: false, error: 'Failed to get embed config', status: 500 }

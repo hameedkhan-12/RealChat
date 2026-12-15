@@ -119,18 +119,15 @@ export function PipelineClient({ domainId, initial }: Props) {
   }
 
   return (
-    <div className="p-6">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-xl font-bold">Lead Pipeline</h1>
-          <p className="text-sm text-muted-foreground">
-            {total} lead{total === 1 ? '' : 's'} in your sales pipeline
-          </p>
-        </div>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          <span className="font-semibold text-foreground">{total.toLocaleString('en-US')}</span> lead{total === 1 ? '' : 's'} in the pipeline
+        </p>
         <button
           onClick={() => load(domainId)}
           disabled={loading}
-          className="px-3 py-2 text-sm rounded border hover:bg-muted disabled:opacity-50"
+          className="inline-flex h-9 items-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium shadow-xs transition-colors hover:bg-accent disabled:opacity-50"
         >
           {loading ? 'Refreshing…' : 'Refresh'}
         </button>
@@ -149,7 +146,7 @@ export function PipelineClient({ domainId, initial }: Props) {
       ) : (
         <div className="flex gap-3 overflow-x-auto pb-4">
           {stages.map((stage) => (
-            <div key={stage.status} className="w-72 shrink-0 rounded border bg-muted/30">
+            <div key={stage.status} className="w-72 shrink-0 rounded-xl border bg-muted/40">
               <div className="flex items-center justify-between px-3 py-2 border-b">
                 <span className="text-xs font-bold uppercase tracking-wide">{stage.label}</span>
                 <span className="text-xs rounded-full bg-background border px-2 py-0.5">
@@ -163,9 +160,9 @@ export function PipelineClient({ domainId, initial }: Props) {
                   stage.leads.map((lead) => {
                     const targets = allowedTargets(lead.status, role)
                     return (
-                      <div key={lead.id} className="rounded border bg-background p-3 shadow-sm">
+                      <div key={lead.id} className="rounded-lg border bg-card p-3 shadow-xs transition-shadow hover:shadow-sm">
                         <Link
-                          href={`/dashboard/leads/${lead.customer.id}`}
+                          href={`/leads/${lead.customer.id}`}
                           className="text-sm font-semibold hover:underline"
                         >
                           {lead.customer.name || lead.customer.email || 'Unnamed lead'}

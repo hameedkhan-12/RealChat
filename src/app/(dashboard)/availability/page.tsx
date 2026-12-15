@@ -2,12 +2,13 @@
 
 import {
   onAddAvailabilityExceptions,
-  onGetAllAccountDomains,
   onGetAvailability,
   onRemoveAvailabilityExceptions,
   onSaveAvailability,
 } from '@/actions/settings'
-import InfoBar from '@/components/infobar'
+import { PageContainer } from '@/components/shell/page'
+import { useCurrentWebsite } from '@/components/shell/website-context'
+import { setUnsavedChanges } from '@/lib/website-cookie'
 import { BookingRules } from '@/components/availability/booking-rules'
 import { SlotPreview } from '@/components/availability/slot-preview'
 import { TimeOff } from '@/components/availability/time-off'
@@ -32,7 +33,6 @@ import { AlertTriangle, Clock, Info, Loader2 } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 
-type DomainOption = { id: string; name: string }
 
 const errorText = (error?: string) => {
   switch (error) {
@@ -48,13 +48,12 @@ const errorText = (error?: string) => {
 }
 
 const AvailabilityPage = () => {
-  const [domains, setDomains] = useState<DomainOption[]>([])
-  const [domainId, setDomainId] = useState('')
-  // Loading is derived, not set inside effects: domains are loading until the
-  // first fetch settles, and a domain is loading until its own fetch settles.
-  const [domainsLoading, setDomainsLoading] = useState(true)
+  // Scoped to the website chosen in the sidebar; the switcher asks before
+  // discarding unsaved edits (see setUnsavedChanges below).
+  const domainId = useCurrentWebsite().current?.id ?? ''
+  // Loading is derived, not set inside effects: a website is loading until its own fetch settles.
   const [loadedDomainId, setLoadedDomainId] = useState<string | null>(null)
-  const loading = domainsLoading || (domainId !== '' && loadedDomainId !== domainId)
+  const loading = domainId !== '' && loadedDomainId !== domainId
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [saved, setSaved] = useState<AvailabilityPayload | null>(null)
@@ -80,27 +79,6 @@ const AvailabilityPage = () => {
     setExceptions(data.exceptions)
   }, [])
 
-  // The account's domains first; availability is scoped to one domain.
-  useEffect(() => {
-    let cancelled = false
-    onGetAllAccountDomains()
-      .then((res) => {
-        if (cancelled) return
-        const list = res?.domains ?? []
-        setDomains(list)
-        if (list.length > 0) setDomainId((prev) => prev || list[0].id)
-        setDomainsLoading(false)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setLoadError('Failed to load your domains.')
-        setDomainsLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
   useEffect(() => {
     if (!domainId) return
     let cancelled = false
@@ -121,7 +99,12 @@ const AvailabilityPage = () => {
     }
   }, [domainId, applyPayload])
 
-  // Warn before closing the tab with unsaved edits.
+  // Warn before closing the tab or switching website with unsaved edits.
+  useEffect(() => {
+    setUnsavedChanges(dirty)
+    return () => setUnsavedChanges(false)
+  }, [dirty])
+
   useEffect(() => {
     if (!dirty) return
     const handler = (e: BeforeUnloadEvent) => {
@@ -131,11 +114,6 @@ const AvailabilityPage = () => {
     window.addEventListener('beforeunload', handler)
     return () => window.removeEventListener('beforeunload', handler)
   }, [dirty])
-
-  const switchDomain = (id: string) => {
-    if (dirty && !window.confirm('You have unsaved changes. Discard them and switch domain?')) return
-    setDomainId(id)
-  }
 
   const discard = () => {
     if (!saved) return
@@ -193,32 +171,8 @@ const AvailabilityPage = () => {
   const timezoneChanged = !!saved && !!settings && saved.settings.timezone !== settings.timezone
 
   return (
-    <>
-      <InfoBar />
-      <div className="chat-window h-0 w-full flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-6xl p-4 pb-0 sm:p-6 sm:pb-0">
-          <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h1 className="text-xl font-bold">Availability</h1>
-              <p className="text-sm text-muted-foreground">
-                Choose when visitors can book a call with you.
-              </p>
-            </div>
-            {domains.length > 1 && (
-              <select
-                aria-label="Domain"
-                value={domainId}
-                onChange={(e) => switchDomain(e.target.value)}
-                className="h-9 rounded-md border bg-background px-2 text-sm"
-              >
-                {domains.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+    <PageContainer className="pb-0 md:pb-0">
+        <div>
 
           {loadError && (
             <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -232,7 +186,7 @@ const AvailabilityPage = () => {
               <Skeleton className="h-64 w-full" />
             </div>
           ) : !domainId ? (
-            <p className="text-muted-foreground">Create a domain first to configure availability.</p>
+            <p className="text-muted-foreground">Add your website first to set availability.</p>
           ) : saved && settings ? (
             <>
               {!canEdit && (
@@ -368,8 +322,7 @@ const AvailabilityPage = () => {
             </>
           ) : null}
         </div>
-      </div>
-    </>
+    </PageContainer>
   )
 }
 

@@ -1,7 +1,6 @@
 import { client } from '@/lib/prisma'
 import { onGetChatMessages, onGetCustomerAnswers } from '@/actions/conversation'
 import { requireResourceAccess } from '@/lib/auth'
-import InfoBar from '@/components/infobar'
 import { CustomerPanel } from '@/components/dashboard/conversations/customer-panel'
 import { ConversationDetail } from '@/components/dashboard/conversations/conversation-detail'
 import { notFound } from 'next/navigation'
@@ -80,9 +79,7 @@ export default async function ConversationDetailPage({
   const flowCompletedAt = room.flowCompletedAt
 
   return (
-    <div className="w-full h-full flex flex-col">
-      <InfoBar />
-      <div className="flex-1 flex overflow-hidden">
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
         {/* Left: header + ownership actions + realtime transcript + composer */}
         <div className="flex-1 flex flex-col overflow-hidden border-r border-border">
           <ConversationDetail
@@ -105,7 +102,7 @@ export default async function ConversationDetailPage({
         </div>
 
         {/* Right: customer panel */}
-        <div className="w-[340px] border-l border-border flex flex-col overflow-hidden">
+        <div className="hidden w-[340px] flex-col overflow-hidden border-l border-border lg:flex">
           <CustomerPanel
             customer={{
               id: room.customerId,
@@ -123,7 +120,6 @@ export default async function ConversationDetailPage({
             canEditQualification={true}
           />
         </div>
-      </div>
     </div>
   )
 }
