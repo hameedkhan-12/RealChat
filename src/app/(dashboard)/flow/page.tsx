@@ -1,19 +1,10 @@
 import { FlowBuilderForm } from '@/components/flow/flow-builder-form'
-import InfoBar from '@/components/infobar'
+import { onGetAllAccountDomains } from '@/actions/settings'
+import { NoWebsite, PageContainer } from '@/components/shell/page'
+import { pickWebsite } from '@/lib/current-website'
 
-export default async function FlowBuilderPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ domain?: string }>
-}) {
-  const { domain } = await searchParams
-  const domainId = typeof domain === 'string' ? domain : ''
-  return (
-    <>
-      <InfoBar />
-      <div className="overflow-y-auto w-full chat-window flex-1 h-0">
-        <FlowBuilderForm domainId={domainId} />
-      </div>
-    </>
-  )
+export default async function FlowBuilderPage({ searchParams }: { searchParams: Promise<{ domain?: string }> }) {
+  const sp = await searchParams
+  const website = await pickWebsite((await onGetAllAccountDomains())?.domains ?? [], sp.domain)
+  return <PageContainer>{website ? <FlowBuilderForm key={website.id} domainId={website.id} /> : <NoWebsite />}</PageContainer>
 }

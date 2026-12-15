@@ -1,7 +1,6 @@
 import { onGetCustomerAnswers } from '@/actions/conversation'
 import { onGetLeadDetail } from '@/actions/leads'
 import { onGetLeadCommunications } from '@/actions/communications'
-import InfoBar from '@/components/infobar'
 import { CustomerPanel } from '@/components/dashboard/conversations/customer-panel'
 import { LeadDetailClient } from '@/components/dashboard/leads/lead-detail-client'
 import { notFound } from 'next/navigation'
@@ -47,9 +46,7 @@ export default async function LeadDetailPage({ params }: PageProps) {
   }
 
   return (
-    <div className="w-full h-full flex flex-col">
-      <InfoBar />
-      <div className="flex-1 flex overflow-hidden border-r border-border">
+    <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex-1 overflow-y-auto">
           <LeadDetailClient
             key={detail.lead?.id ?? 'new-lead'}
@@ -66,7 +63,7 @@ export default async function LeadDetailPage({ params }: PageProps) {
             }
           />
         </div>
-        <div className="w-80 shrink-0 overflow-hidden">
+        <div className="hidden w-80 shrink-0 overflow-hidden border-l xl:block">
           <CustomerPanel
             customer={customer}
             questions={questions}
@@ -77,7 +74,6 @@ export default async function LeadDetailPage({ params }: PageProps) {
             canEditQualification={Boolean(latestRoom?.id)}
           />
         </div>
-      </div>
     </div>
   )
 }

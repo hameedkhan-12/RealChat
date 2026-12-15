@@ -1,174 +1,145 @@
-"use client"
+'use client'
+import { Check, Copy, ExternalLink } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
+import { onGetEmbedConfig, onUpdateDomainSettings } from '@/actions/settings'
+import { NoWebsite, PageContainer } from '@/components/shell/page'
+import { useCurrentWebsite } from '@/components/shell/website-context'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 
-import { onGetAllAccountDomains, onGetEmbedConfig, onUpdateDomainSettings } from '@/actions/settings'
-import InfoBar from '@/components/infobar'
-import React, { useEffect, useState } from 'react'
+type EmbedConfig = { embedScript?: string; chatbotUrl?: string; allowedOrigins?: string[]; timezone?: string }
 
-type DomainOption = { id: string; name: string }
+function CopyField({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    await navigator.clipboard.writeText(value)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
+  return (
+    <div className="flex gap-2">
+      <input readOnly value={value} aria-label={label} className="h-10 min-w-0 flex-1 rounded-lg border bg-muted/50 px-3 font-mono text-xs" onFocus={(e) => e.target.select()} />
+      <Button type="button" variant="outline" onClick={copy} className="h-10 gap-2">
+        {copied ? <Check className="size-4 text-emerald-600" aria-hidden /> : <Copy className="size-4" aria-hidden />}
+        {copied ? 'Copied' : 'Copy'}
+      </Button>
+    </div>
+  )
+}
+
+function Step({ n, title, description, children }: { n: number; title: string; description: string; children: React.ReactNode }) {
+  return (
+    <section className="rounded-xl border bg-card p-5 shadow-xs md:p-6">
+      <div className="mb-4 flex gap-3">
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">{n}</span>
+        <div>
+          <h2 className="font-semibold">{title}</h2>
+          <p className="text-sm text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      {children}
+    </section>
+  )
+}
 
 const EmbedPage = () => {
-  const [domains, setDomains] = useState<DomainOption[]>([])
-  const [domainId, setDomainId] = useState('')
-  const [config, setConfig] = useState<any>(null)
-  const [allowedOrigins, setAllowedOrigins] = useState<string>('')
-  const [timezone, setTimezone] = useState<string>('')
-  const [loading, setLoading] = useState(true)
+  const { current } = useCurrentWebsite()
+  const domainId = current?.id ?? ''
+  const [config, setConfig] = useState<EmbedConfig | null>(null)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
+  const [allowedOrigins, setAllowedOrigins] = useState('')
+  const [timezone, setTimezone] = useState('')
   const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    onGetAllAccountDomains()
-      .then((res) => {
-        if (cancelled) return
-        const list = res?.domains ?? []
-        setDomains(list)
-        if (list.length > 0) setDomainId((prev) => prev || list[0].id)
-        else setLoading(false)
-      })
-      .catch(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   useEffect(() => {
     if (!domainId) return
     let cancelled = false
     onGetEmbedConfig(domainId)
       .then((res) => {
-        if (cancelled) return
-        if (res?.ok) {
-          setConfig((res.data as any))
-          setAllowedOrigins(((res.data as any).allowedOrigins || []).join('\n'))
-          setTimezone((res.data as any).timezone || 'UTC')
-        }
+        if (cancelled || !res?.ok) return
+        const data = res.data as EmbedConfig
+        setConfig(data)
+        setAllowedOrigins((data.allowedOrigins ?? []).join('\n'))
+        setTimezone(data.timezone || 'UTC')
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
+      .finally(() => !cancelled && setLoadedFor(domainId))
     return () => {
       cancelled = true
     }
   }, [domainId])
 
-  const onSaveSettings = async () => {
-    if (!domainId) return
+  const onSave = async () => {
     setSaving(true)
-    const origins = allowedOrigins.split('\n').map(o => o.trim()).filter(Boolean)
+    const origins = allowedOrigins.split(/[\n,]/).map((o) => o.trim()).filter(Boolean)
     const res = await onUpdateDomainSettings(domainId, origins, timezone)
-    if (res?.ok) {
-      setConfig((prev: any) => ({ ...prev, allowedOrigins: origins }))
-      alert('Settings saved')
-    }
     setSaving(false)
+    if (res?.ok) {
+      setConfig((prev) => ({ ...prev, allowedOrigins: origins }))
+      toast.success('Widget settings saved')
+    } else {
+      toast.error('Could not save. Check the values and try again.')
+    }
   }
 
+  if (!current) return <PageContainer><NoWebsite /></PageContainer>
+
   return (
-    <>
-      <InfoBar />
-      <div className="overflow-y-auto w-full chat-window flex-1 h-0">
-        <div className="p-6">
-          <div className="mb-6 flex items-end justify-between gap-4 flex-wrap">
-            <div>
-              <h1 className="text-xl font-bold">Embed</h1>
-              <p className="text-sm text-muted-foreground">Embed your chatbot widget on any website</p>
-            </div>
-            {domains.length > 0 && (
-              <select
-                value={domainId}
-                onChange={(e) => setDomainId(e.target.value)}
-                className="border rounded px-2 py-1.5 text-sm"
-              >
-                {domains.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-          {loading ? (
-            <p className="text-muted-foreground">Loading...</p>
-          ) : !domainId ? (
-            <p className="text-muted-foreground">Create a domain first to configure embedding.</p>
-          ) : (
-            <>
-              <div className="mb-6">
-                <h2 className="text-sm font-bold mb-3">Embed Code</h2>
-                <div className="flex gap-2">
-                  <input
-                    readOnly
-                    value={config?.embedScript || ''}
-                    className="flex-1 px-3 py-2 rounded border bg-muted font-mono text-xs"
-                  />
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(config?.embedScript || '')
-                    }}
-                    className="px-4 py-2 rounded bg-blue-600 text-white hover:bg-blue-700"
-                  >
-                    Copy
-                  </button>
-                </div>
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Paste this script on your website where you want the chat widget to appear.
-                </p>
-              </div>
-              <div className="mb-6">
-                <h2 className="text-sm font-bold mb-3">Embed Settings</h2>
-                <div className="space-y-4">
-                  <div>
-                    <label className="text-xs font-bold text-muted-foreground block mb-1">Allowed Origins (one per line)</label>
-                    <textarea
-                      value={allowedOrigins}
-                      onChange={(e) => setAllowedOrigins(e.target.value)}
-                      rows={4}
-                      className="w-full px-3 py-2 rounded border font-mono text-sm"
-                    />
-                    <p className="text-[10px] text-muted-foreground mt-1">Comma-separated or one per line. Leave empty to allow all origins.</p>
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-muted-foreground block mb-1">Timezone</label>
-                    <input
-                      value={timezone}
-                      onChange={(e) => setTimezone(e.target.value)}
-                      className="w-full px-3 py-2 rounded border"
-                    />
-                  </div>
-                  <button
-                    onClick={onSaveSettings}
-                    disabled={saving}
-                    className="px-4 py-2 rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
-                  >
-                    Save Settings
-                  </button>
-                </div>
-              </div>
-              <div className="mb-6">
-                <h2 className="text-sm font-bold mb-3">Direct Link</h2>
-                <div className="flex gap-2">
-                  <input
-                    readOnly
-                    value={config?.chatbotUrl || ''}
-                    className="flex-1 px-3 py-2 rounded border bg-muted font-mono text-xs"
-                  />
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(config?.chatbotUrl || '')
-                    }}
-                    className="px-4 py-2 rounded bg-blue-600 text-white hover:bg-blue-700"
-                  >
-                    Copy
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
+    <PageContainer className="max-w-4xl">
+      {loadedFor !== domainId ? (
+        <div className="space-y-4">
+          <Skeleton className="h-36 w-full rounded-xl" />
+          <Skeleton className="h-56 w-full rounded-xl" />
         </div>
-      </div>
-    </>
+      ) : (
+        <>
+          <Step n={1} title="Add the widget to your website" description={`Paste this before the closing </body> tag on every page of ${current.name}.`}>
+            <CopyField value={config?.embedScript ?? ''} label="Embed code" />
+          </Step>
+
+          <Step n={2} title="Choose where it may load" description="Only these websites can show the widget. Leave empty while testing to allow all.">
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="origins" className="block text-sm font-medium">Allowed websites, one per line</label>
+                <textarea
+                  id="origins"
+                  value={allowedOrigins}
+                  onChange={(e) => setAllowedOrigins(e.target.value)}
+                  rows={4}
+                  placeholder={`https://${current.name}`}
+                  className="w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="timezone" className="block text-sm font-medium">Time zone</label>
+                <input
+                  id="timezone"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  placeholder="Asia/Karachi"
+                  className="block h-10 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 md:w-72"
+                />
+                <p className="text-xs text-muted-foreground">Used for office hours, visit times and the daily summary.</p>
+              </div>
+              <Button type="button" onClick={onSave} disabled={saving}>
+                {saving ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          </Step>
+
+          <Step n={3} title="Or share a direct link" description="A full-page chat you can send on WhatsApp, SMS or social media.">
+            <div className="space-y-2">
+              <CopyField value={config?.chatbotUrl ?? ''} label="Direct chat link" />
+              {config?.chatbotUrl && (
+                <a href={config.chatbotUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline">
+                  Open the chat <ExternalLink className="size-3.5" aria-hidden />
+                </a>
+              )}
+            </div>
+          </Step>
+        </>
+      )}
+    </PageContainer>
   )
 }
 

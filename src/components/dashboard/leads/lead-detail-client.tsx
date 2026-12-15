@@ -274,7 +274,7 @@ export function LeadDetailClient({
           </p>
         </div>
         <Link
-          href={`/dashboard/conversations/${lead.room.id}`}
+          href={`/conversations/${lead.room.id}`}
           className="px-3 py-2 text-sm rounded border hover:bg-muted"
         >
           Open conversation

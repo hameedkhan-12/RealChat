@@ -101,30 +101,29 @@ export function FollowUpsClient({ domainId, initial }: Props) {
   }
 
   return (
-    <div className="p-6">
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h1 className="text-xl font-bold">Follow-ups</h1>
-          <p className="text-sm text-muted-foreground">
-            Today: {counts.today} · Overdue: {counts.overdue} · Completed: {counts.completed}
-          </p>
-        </div>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          Today <span className="font-semibold text-foreground">{counts.today}</span> · Overdue{' '}
+          <span className={counts.overdue > 0 ? 'font-semibold text-rose-600 dark:text-rose-400' : 'font-semibold text-foreground'}>{counts.overdue}</span> · Done{' '}
+          <span className="font-semibold text-foreground">{counts.completed}</span>
+        </p>
         <button
           onClick={() => load(domainId, scope)}
           disabled={loading}
-          className="px-3 py-2 text-sm rounded border hover:bg-muted disabled:opacity-50"
+          className="inline-flex h-9 items-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium shadow-xs transition-colors hover:bg-accent disabled:opacity-50"
         >
           {loading ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
 
-      <div className="flex gap-2 mb-4">
+      <div className="inline-flex gap-1 rounded-lg border bg-muted/50 p-1">
         {TABS.map((tab) => (
           <button
             key={tab.key}
             onClick={() => changeScope(tab.key)}
-            className={`px-3 py-1.5 text-sm rounded border ${
-              scope === tab.key ? 'bg-foreground text-background' : 'hover:bg-muted'
+            className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+              scope === tab.key ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
             }`}
           >
             {tab.label}
@@ -139,8 +138,8 @@ export function FollowUpsClient({ domainId, initial }: Props) {
         </div>
       )}
 
-      <div className="overflow-x-auto border border-muted">
-        <table className="w-full text-left border-collapse">
+      <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
+        <table className="w-full text-left text-sm">
           <thead>
             <tr className="border-b bg-muted/50">
               <th className="p-3 text-sm font-medium text-muted-foreground">Task</th>
@@ -170,7 +169,7 @@ export function FollowUpsClient({ domainId, initial }: Props) {
                   </td>
                   <td className="p-3 text-sm">
                     <Link
-                      href={`/dashboard/leads/${f.lead.customer.id}`}
+                      href={`/leads/${f.lead.customer.id}`}
                       className="text-blue-600 hover:underline dark:text-blue-400"
                     >
                       {f.lead.customer.name || f.lead.customer.email || f.lead.customer.phone || 'Lead'}

@@ -8,7 +8,6 @@ const KNOWLEDGE_TEMPLATE = [
   'What payment plans do you offer?,"25% down payment, the rest in 12 quarterly instalments over 3 years.",Skyline Heights,Payment',
   'Where is your office?,"Office 12, Main Boulevard, DHA Phase 6, Lahore. Open Monday to Saturday, 10 am to 7 pm.",,Company',
 ].join('\n')
-import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 
 type KnowledgeItem = {
@@ -25,18 +24,15 @@ type KnowledgeItem = {
 
 type KnowledgeClientProps = {
   domainId: string
-  domains: Array<{ id: string; name: string }>
   initialItems: KnowledgeItem[]
   projects: Array<{ id: string; name: string; status: string }>
 }
 
 export function KnowledgeClient({
   domainId,
-  domains,
   initialItems,
   projects,
 }: KnowledgeClientProps) {
-  const router = useRouter()
   const [items, setItems] = useState<KnowledgeItem[]>(initialItems)
   const [editing, setEditing] = useState<KnowledgeItem | null>(null)
   const [form, setForm] = useState<{
@@ -109,35 +105,7 @@ export function KnowledgeClient({
   return (
     <>
       <div className="w-full">
-        <div className="p-6">
-          <div className="mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div>
-              <h1 className="text-xl font-bold">Knowledge Base</h1>
-              <p className="text-sm text-muted-foreground">FAQ and company facts the AI answers from.</p>
-            </div>
-            <div className="flex items-center gap-3">
-              <select
-                defaultValue={domainId}
-                onChange={(e) => {
-                  const id = (e.target as HTMLSelectElement).value
-                  if (id) router.push(`?domain=${id}`)
-                }}
-                className="border rounded px-2 py-1.5 text-sm"
-              >
-                <option value="">Select a website</option>
-                {domains.map((d) => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {!domainId && (
-            <div className="text-center py-20 text-muted-foreground">
-              <h2 className="text-lg font-medium mb-2">Select a website</h2>
-              <p className="text-sm">Choose a domain from the dropdown to manage its knowledge base.</p>
-            </div>
-          )}
+        <div>
 
           {domainId && (
             <div className="mb-6">

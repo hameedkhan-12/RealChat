@@ -1,180 +1,159 @@
+import { Search } from 'lucide-react'
+import Link from 'next/link'
+import { onGetDomainChatRooms, type ChatRoomItem } from '@/actions/conversation'
 import { onGetAllAccountDomains } from '@/actions/settings'
-import { onGetDomainChatRooms } from '@/actions/conversation'
-import { ChatRoomItem } from '@/actions/conversation'
-import InfoBar from '@/components/infobar'
-import { DomainSelector } from './domain-selector'
 import { ConversationsRealtime } from '@/components/dashboard/conversations/conversations-realtime'
+import { NoWebsite, PageContainer } from '@/components/shell/page'
+import { pickWebsite } from '@/lib/current-website'
+import { cn } from '@/lib/utils'
 import { DashboardConversationQuerySchema } from '@/lib/validations/dashboard/conversation-query.schema'
 
-const STATUS_LABELS: Record<string, string> = {
-  BOT: 'Bot',
-  WAITING_AGENT: 'Waiting Agent',
-  LIVE: 'Live',
-  CLOSED: 'Closed',
+type StatusFilter = 'WAITING_AGENT' | 'LIVE' | 'CLOSED' | 'BOT'
+
+const STATUS: Record<string, { label: string; dot: string; pill: string }> = {
+  WAITING_AGENT: { label: 'Waiting for agent', dot: 'bg-amber-500', pill: 'bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-400/20' },
+  LIVE: { label: 'Live', dot: 'bg-emerald-500', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/20' },
+  BOT: { label: 'Assistant', dot: 'bg-primary', pill: 'bg-primary/10 text-primary ring-primary/20' },
+  CLOSED: { label: 'Closed', dot: 'bg-muted-foreground/50', pill: 'bg-muted text-muted-foreground ring-border' },
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  BOT: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-  WAITING_AGENT: 'bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300',
-  LIVE: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
-  CLOSED: 'bg-gray-100 text-gray-700 dark:bg-gray-900 dark:text-gray-300',
-}
-
-type StatusFilter = 'WAITING_AGENT' | 'LIVE' | 'CLOSED' | 'BOT' | undefined
-
-const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
-  { value: undefined, label: 'All' },
-  { value: 'WAITING_AGENT', label: 'Waiting Agent' },
+const FILTERS: { value?: StatusFilter; label: string }[] = [
+  { label: 'All' },
+  { value: 'WAITING_AGENT', label: 'Waiting' },
   { value: 'LIVE', label: 'Live' },
+  { value: 'BOT', label: 'Assistant' },
   { value: 'CLOSED', label: 'Closed' },
 ]
 
-function buildUrl(params: Record<string, string | undefined>): string {
-  const searchParams = new URLSearchParams()
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') {
-      searchParams.set(key, value)
-    }
-  }
-  const qs = searchParams.toString()
+function query(params: Record<string, string | undefined>): string {
+  const sp = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) if (v) sp.set(k, v)
+  const qs = sp.toString()
   return qs ? `?${qs}` : '?'
+}
+
+function relative(date: Date): string {
+  const mins = Math.round((Date.now() - date.getTime()) / 60_000)
+  if (mins < 1) return 'now'
+  if (mins < 60) return `${mins}m`
+  const hours = Math.round(mins / 60)
+  if (hours < 24) return `${hours}h`
+  const days = Math.round(hours / 24)
+  return days < 7 ? `${days}d` : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+}
+
+function initials(name: string): string {
+  return name.split(/[\s@]+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?'
+}
+
+function Row({ room }: { room: ChatRoomItem }) {
+  const name = room.customer.name || room.customer.email || room.customer.phone || 'Anonymous visitor'
+  const status = STATUS[room.status] ?? STATUS.CLOSED!
+  const at = new Date(room.lastActivityAt ?? room.createdAt)
+  return (
+    <li>
+      <Link href={`/conversations/${room.id}`} className="flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none">
+        <span className="relative flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-muted-foreground">
+          {initials(name)}
+          <span className={cn('absolute -bottom-0.5 -right-0.5 size-3 rounded-full ring-2 ring-card', status.dot)} aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline justify-between gap-3">
+            <span className="truncate text-sm font-semibold">{name}</span>
+            <time dateTime={at.toISOString()} className="shrink-0 text-xs tabular-nums text-muted-foreground" title={at.toLocaleString()}>
+              {relative(at)}
+            </time>
+          </span>
+          <span className="mt-0.5 block truncate text-sm text-muted-foreground">{room.latestMessage || 'No messages yet'}</span>
+          <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <span className={cn('inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset', status.pill)}>{status.label}</span>
+            {room.project && <span className="inline-flex rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{room.project.name}</span>}
+          </span>
+        </span>
+      </Link>
+    </li>
+  )
 }
 
 export default async function ConversationsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ domain?: string; room?: string; cursor?: string; status?: string; search?: string }>
+  searchParams: Promise<{ domain?: string; cursor?: string; status?: string; search?: string }>
 }) {
   const sp = await searchParams
-  const domainId = typeof sp.domain === 'string' ? sp.domain : ''
+  const parsedStatus = DashboardConversationQuerySchema.shape.status.safeParse(sp.status)
+  const status = parsedStatus.success ? parsedStatus.data : undefined
+  const search = typeof sp.search === 'string' ? sp.search.trim() : ''
   const cursor = typeof sp.cursor === 'string' ? sp.cursor : undefined
-  const status = sp.status as StatusFilter | undefined
-  const search = typeof sp.search === 'string' ? sp.search : ''
 
-  DashboardConversationQuerySchema.safeParse({
-    domain: sp.domain,
-    status: sp.status,
-    search: sp.search,
-    cursor: sp.cursor,
-  })
+  const website = await pickWebsite((await onGetAllAccountDomains())?.domains ?? [], sp.domain)
+  if (!website) return <PageContainer><NoWebsite /></PageContainer>
 
-  const account = await onGetAllAccountDomains()
-  const domains = account?.domains ?? []
-
-  let rooms: ChatRoomItem[] = []
-  let nextCursor: string | null = null
-  if (domainId) {
-    const data = await onGetDomainChatRooms(domainId, status, search || undefined, cursor, 20)
-    if (data?.ok && data.data) {
-      rooms = data.data.items
-      nextCursor = data.data.nextCursor
-    }
-  }
-
-  const baseParams: Record<string, string | undefined> = {
-    domain: domainId || undefined,
-    status: status ?? undefined,
-    search: search || undefined,
-  }
+  const data = await onGetDomainChatRooms(website.id, status, search || undefined, cursor, 20)
+  const rooms: ChatRoomItem[] = data?.ok && data.data ? data.data.items : []
+  const nextCursor = data?.ok && data.data ? data.data.nextCursor : null
+  const base = { status, search: search || undefined }
 
   return (
-    <div className="w-full h-full flex flex-col">
-      <InfoBar />
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <div className="px-4 py-3 border-b flex items-center gap-4 bg-muted/50">
-          <div className="flex items-center gap-3">
-            <span className="text-sm font-medium text-muted-foreground">Domain:</span>
-            <DomainSelector domains={domains} defaultValue={domainId} />
-            <ConversationsRealtime domainId={domainId || undefined} />
-          </div>
-          <div className="flex items-center gap-2 flex-1">
-            <span className="text-xs font-medium text-muted-foreground">Status filter:</span>
-            <div className="flex gap-1">
-              {STATUS_FILTERS.map((f) => {
-                const isActive = f.value === status
-                return (
-                  <a
-                    key={f.label}
-                    href={buildUrl({ ...baseParams, status: f.value, cursor: undefined })}
-                    className={`px-2 py-1 rounded text-sm border ${isActive ? 'bg-blue-100 text-blue-700 border-blue-200' : 'border-transparent hover:bg-muted/50'}`}
-                  >
-                    {f.label} ({f.value === undefined ? rooms.length : rooms.filter((r) => r.status === f.value).length})
-                  </a>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-
-        <div className="px-4 py-3 border-b flex items-center gap-2 bg-muted/50">
-          <form
-            action={buildUrl({ ...baseParams, cursor: undefined })}
-            method="GET"
-            className="flex items-center gap-2 flex-1"
-          >
-            <input
-              name="search"
-              defaultValue={search}
-              placeholder="Search customer name or email..."
-              className="flex-1 px-3 py-1.5 rounded border text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-            />
-            <button
-              type="submit"
-              className="px-3 py-1.5 rounded border text-sm hover:bg-muted"
-            >
-              Search
-            </button>
-            {search && (
-              <a
-                href={buildUrl({ ...baseParams, search: undefined, cursor: undefined })}
-                className="px-2 py-1.5 rounded border text-xs hover:bg-muted"
+    <PageContainer>
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex items-center gap-3">
+        <nav aria-label="Filter by status" className="inline-flex w-fit gap-1 overflow-x-auto rounded-lg border bg-muted/50 p-1">
+          {FILTERS.map((f) => {
+            const active = f.value === status
+            return (
+              <Link
+                key={f.label}
+                href={query({ ...base, status: f.value })}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
+                  active ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                )}
               >
-                Clear
-              </a>
-            )}
-          </form>
+                {f.label}
+              </Link>
+            )
+          })}
+        </nav>
+        <ConversationsRealtime domainId={website.id} />
         </div>
-
-        <div className="flex-1 overflow-y-auto p-4">
-          <div className="px-4 py-3 border-b flex items-center justify-between">
-            <h2 className="text-sm font-bold">Conversations</h2>
-            <span className="text-xs font-medium text-muted-foreground">{rooms.length}</span>
-          </div>
-          <div className="flex-1 overflow-y-auto p-2 space-y-2">
-            {rooms.length === 0 ? (
-              <div className="text-center py-10 text-muted-foreground text-sm">No conversations</div>
-            ) : (
-              rooms.map((r) => (
-                <a
-                  key={r.id}
-                  href={`/conversations/${r.id}`}
-                  className="block p-3 rounded-lg border transition-colors border-transparent hover:bg-muted/50"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className={`text-xs font-bold uppercase ${STATUS_COLORS[r.status]}`}>{STATUS_LABELS[r.status]}</span>
-                      {r.assignedToUserId && <span className="text-[10px] text-muted-foreground">• {r.assignedToUserId}</span>}
-                    </div>
-                    <div className="text-sm font-medium truncate">{r.customer.name || r.customer.email || 'Unknown'}</div>
-                    <div className="text-xs text-muted-foreground truncate">{r.latestMessage || 'No messages'}</div>
-                    <div className="text-[10px] text-muted-foreground mt-1">{new Date(r.lastActivityAt || r.createdAt).toLocaleString()}</div>
-                  </div>
-                </a>
-              ))
-            )}
-          </div>
-          {nextCursor && (
-            <div className="p-2">
-              <a
-                href={buildUrl({ ...baseParams, cursor: nextCursor })}
-                className="w-full px-4 py-2 text-sm border rounded hover:bg-muted block"
-              >
-                Load more
-              </a>
-            </div>
-          )}
-        </div>
+        <form method="GET" className="relative w-full md:w-80">
+          {status && <input type="hidden" name="status" value={status} />}
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <input
+            name="search"
+            defaultValue={search}
+            placeholder="Search by name or email"
+            aria-label="Search conversations"
+            className="h-9 w-full rounded-lg border bg-card pl-9 pr-3 text-sm shadow-xs outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
+          />
+        </form>
       </div>
-    </div>
+
+      <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
+        {rooms.length === 0 ? (
+          <div className="px-6 py-16 text-center">
+            <p className="text-sm font-medium">{search || status ? 'No conversations match' : 'No conversations yet'}</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {search || status ? 'Try another filter or search.' : 'Chats from your website widget and WhatsApp appear here.'}
+            </p>
+          </div>
+        ) : (
+          <ul className="divide-y">
+            {rooms.map((room) => (
+              <Row key={room.id} room={room} />
+            ))}
+          </ul>
+        )}
+        {nextCursor && (
+          <div className="border-t p-3 text-center">
+            <Link href={query({ ...base, cursor: nextCursor })} className="text-sm font-medium text-primary hover:underline">
+              Show older conversations
+            </Link>
+          </div>
+        )}
+      </div>
+    </PageContainer>
   )
 }

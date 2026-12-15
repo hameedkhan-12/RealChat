@@ -1,39 +1,20 @@
-import { onGetAllAccountDomains } from '@/actions/settings'
 import { onGetAnalytics } from '@/actions/analytics'
-import InfoBar from '@/components/infobar'
-import { DomainSelector } from '../conversations/domain-selector'
+import { onGetAllAccountDomains } from '@/actions/settings'
+import { NoWebsite, PageContainer } from '@/components/shell/page'
+import { pickWebsite } from '@/lib/current-website'
 import { AnalyticsClient } from './analytics-client'
 
-type AnalyticsPageProps = {
-  searchParams: Promise<{ domain?: string }>
-}
+type AnalyticsPageProps = { searchParams: Promise<{ domain?: string }> }
 
 export default async function AnalyticsPage({ searchParams }: AnalyticsPageProps) {
   const sp = await searchParams
-  const account = await onGetAllAccountDomains()
-  const domains = account?.domains ?? []
+  const website = await pickWebsite((await onGetAllAccountDomains())?.domains ?? [], sp.domain)
+  if (!website) return <PageContainer><NoWebsite /></PageContainer>
 
-  let domainId = typeof sp.domain === 'string' ? sp.domain : ''
-  if (!domainId && domains.length > 0) domainId = domains[0].id
-
-  const initial = domainId ? await onGetAnalytics(domainId) : null
-
+  const initial = await onGetAnalytics(website.id)
   return (
-    <>
-      <InfoBar />
-      <div className="overflow-y-auto w-full chat-window flex-1 h-0">
-        <div className="px-4 py-3 border-b flex items-center gap-3 bg-muted/50">
-          <span className="text-sm font-medium text-muted-foreground">Domain:</span>
-          <DomainSelector
-            domains={domains}
-            defaultValue={domainId}
-          />
-        </div>
-        <AnalyticsClient
-          domainId={domainId}
-          initial={initial}
-        />
-      </div>
-    </>
+    <PageContainer>
+      <AnalyticsClient key={website.id} domainId={website.id} initial={initial} />
+    </PageContainer>
   )
 }
