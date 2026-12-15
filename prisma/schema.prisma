@@ -181,6 +181,16 @@ enum CommunicationEventType {
   FOLLOW_UP_REMINDER
   VISITOR_CONFIRMATION
   HANDOFF_REQUESTED
+  LEAD_NURTURE
+  VISIT_REMINDER
+  VISIT_FOLLOW_UP
+  DAILY_DIGEST
+}
+
+enum NurtureStatus {
+  ACTIVE
+  STOPPED
+  COMPLETED
 }
 
 enum CommunicationDeliveryStatus {
@@ -396,6 +406,7 @@ model Domain {
   webhookEndpoints        WebhookEndpoint[]
   webhookDeliveries       WebhookDelivery[]
   aiUsageEvents           AiUsageEvent[]
+  leadNurtures            LeadNurture[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -446,6 +457,14 @@ model ChatBot {
   aiAgentMonthlyReplyLimit Int            @default(1000)
   /// Extra instructions from the owner (tone, what to push, what to avoid).
   aiAgentInstructions      String?
+  /// Automatic customer follow-ups for new leads (WhatsApp template or email).
+  followUpsEnabled         Boolean        @default(false)
+  /// Hours after the lead was captured for each follow-up, in order.
+  followUpDelaysHours      Int[]          @default([24, 72, 168])
+  /// Visit reminders and the after-visit message also go on WhatsApp.
+  visitWhatsAppEnabled     Boolean        @default(true)
+  /// Morning email to the team: hot leads, today's visits, leads going cold.
+  dailyDigestEnabled       Boolean        @default(true)
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 }
@@ -639,6 +658,8 @@ model Booking {
   cancelledAt       DateTime? // NEW
   reminder24hSentAt DateTime? // NEW
   reminder1hSentAt  DateTime? // NEW
+  /// After-visit message (thanks / reschedule) queued.
+  followUpSentAt    DateTime?
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
@@ -820,6 +841,7 @@ model Lead {
   attribution             LeadAttribution?
   conversionEvents        LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
+  nurture                 LeadNurture?
 
   @@index([domainId, status])
   @@index([domainId, assignedToUserId])
@@ -1220,4 +1242,25 @@ model AiUsageEvent {
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 
   @@index([domainId, createdAt])
+}
+
+/// Automatic customer follow-ups for one lead. `step` is how many were sent.
+model LeadNurture {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId   String        @db.Uuid
+  leadId     String        @unique @db.Uuid
+  status     NurtureStatus @default(ACTIVE)
+  step       Int           @default(0)
+  nextAt     DateTime?
+  lastSentAt DateTime?
+  /// progressed | booked | replied | no_contact | disabled | expired | manual
+  stopReason String?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAt])
+  @@index([domainId, status])
 }

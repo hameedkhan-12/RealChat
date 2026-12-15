@@ -33,6 +33,8 @@ export type EmailLayoutInput = {
   heading: string
   intro?: string | null
   rows?: EmailRow[]
+  /** Titled groups of rows after the main rows (e.g. a daily summary). */
+  sections?: { title: string; rows: EmailRow[]; empty?: string }[]
   cta?: { label: string; url: string } | null
   footer?: string | null
 }
@@ -40,12 +42,21 @@ export type EmailLayoutInput = {
 export function renderEmailLayout(input: EmailLayoutInput): { text: string; html: string } {
   const rows = (input.rows ?? []).filter((row) => row.value != null && String(row.value).trim() !== '')
   const ctaUrl = input.cta ? safeHttpUrl(input.cta.url) : null
+  const sections = (input.sections ?? []).map((section) => ({
+    ...section,
+    rows: section.rows.filter((row) => row.value != null && String(row.value).trim() !== ''),
+  }))
 
   const text = [
     input.heading,
     '',
     ...(input.intro ? [input.intro, ''] : []),
     ...rows.map((row) => `${row.label}: ${row.value}`),
+    ...sections.flatMap((section) => [
+      '',
+      section.title.toUpperCase(),
+      ...(section.rows.length ? section.rows.map((row) => `- ${row.label}: ${row.value}`) : [section.empty ?? 'None']),
+    ]),
     ...(ctaUrl && input.cta ? ['', `${input.cta.label}: ${ctaUrl}`] : []),
     '',
     input.footer ?? `Sent by ${input.companyName} via RealChat.`,
@@ -58,6 +69,23 @@ export function renderEmailLayout(input: EmailLayoutInput): { text: string; html
           <td style="padding:6px 0;color:#64748b;font-size:14px;vertical-align:top;width:38%">${escapeHtml(row.label)}</td>
           <td style="padding:6px 0;color:#0f172a;font-size:14px;font-weight:600;vertical-align:top">${escapeHtml(String(row.value))}</td>
         </tr>`,
+    )
+    .join('')
+
+  const rowHtml = (row: EmailRow) => `
+        <tr>
+          <td style="padding:6px 0;color:#0f172a;font-size:14px;font-weight:600;vertical-align:top;width:38%">${escapeHtml(row.label)}</td>
+          <td style="padding:6px 0;color:#334155;font-size:14px;vertical-align:top">${escapeHtml(String(row.value))}</td>
+        </tr>`
+  const sectionsHtml = sections
+    .map(
+      (section) => `
+                <h2 style="margin:24px 0 8px;font-size:15px;color:#0f172a">${escapeHtml(section.title)}</h2>
+                ${
+                  section.rows.length
+                    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${section.rows.map(rowHtml).join('')}</table>`
+                    : `<p style="margin:0;font-size:14px;color:#64748b">${escapeHtml(section.empty ?? 'None')}</p>`
+                }`,
     )
     .join('')
 
@@ -83,6 +111,7 @@ export function renderEmailLayout(input: EmailLayoutInput): { text: string; html
                 <h1 style="margin:0 0 12px;font-size:20px;line-height:1.3;color:#0f172a">${escapeHtml(input.heading)}</h1>
                 ${input.intro ? `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155">${escapeHtml(input.intro)}</p>` : ''}
                 ${rowsHtml ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rowsHtml}</table>` : ''}
+                ${sectionsHtml}
                 ${
                   ctaUrl && input.cta
                     ? `<p style="margin:24px 0 0">

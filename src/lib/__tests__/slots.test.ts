@@ -143,6 +143,7 @@ describe('checkSlotConflict', () => {
       cancelledAt: null,
       reminder24hSentAt: null,
       reminder1hSentAt: null,
+      followUpSentAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     })

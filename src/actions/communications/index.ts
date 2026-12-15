@@ -1,4 +1,5 @@
 'use server'
+import { stopLeadNurture } from '@/server/follow-ups/nurture'
 
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
@@ -62,6 +63,10 @@ export const onGetLeadCommunications = async (leadId: string) => {
     return {
       deliveries: await listLeadDeliveries(access.domainId, leadId),
       whatsapp: await getWhatsAppConfigView(access.domainId),
+      nurture: await client.leadNurture.findUnique({
+        where: { leadId },
+        select: { status: true, step: true, nextAt: true, stopReason: true },
+      }),
     }
   })
 }
@@ -191,5 +196,13 @@ export const onUpdateNotificationSettings = async (
       },
     })
     return domain
+  })
+}
+
+/** Members: stop a lead's automatic follow-ups (the team is handling it, or the customer asked). */
+export const onStopLeadFollowUps = async (leadId: string) => {
+  return action(async () => {
+    const access = await requireResourceAccess('lead', leadId, 'AGENT')
+    return { stopped: await stopLeadNurture(access.domainId, leadId, 'manual') }
   })
 }

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { onRetryCommunicationDelivery } from '@/actions/communications'
+import { onRetryCommunicationDelivery, onStopLeadFollowUps } from '@/actions/communications'
 import {
   DELIVERY_STATUS_LABELS,
   EVENT_TYPE_LABELS,
@@ -25,11 +25,29 @@ export type DeliveryRow = {
   createdAt: string | Date
 }
 
+export type NurtureState = {
+  status: 'ACTIVE' | 'STOPPED' | 'COMPLETED'
+  step: number
+  nextAt: string | Date | null
+  stopReason: string | null
+} | null
+
 type Props = {
   leadId: string
   deliveries: DeliveryRow[]
   whatsappActive: boolean
   hasPhone: boolean
+  nurture?: NurtureState
+}
+
+const STOP_REASONS: Record<string, string> = {
+  progressed: 'the lead moved on in the pipeline',
+  booked: 'they booked a visit',
+  replied: 'they replied',
+  no_contact: 'there is no phone or email',
+  disabled: 'follow-ups were turned off',
+  expired: 'they fell too far behind',
+  manual: 'a team member stopped them',
 }
 
 function format(value: string | Date | null | undefined) {
@@ -43,8 +61,17 @@ function format(value: string | Date | null | undefined) {
  * already sanitized by the worker, and provider acceptance is never labelled
  * as final delivery.
  */
-export function LeadCommunications({ leadId, deliveries, whatsappActive, hasPhone }: Props) {
+export function LeadCommunications({ leadId, deliveries, whatsappActive, hasPhone, nurture: initialNurture = null }: Props) {
   const [rows, setRows] = useState(deliveries)
+  const [nurture, setNurture] = useState<NurtureState>(initialNurture)
+  const [stopping, setStopping] = useState(false)
+
+  const stopFollowUps = async () => {
+    setStopping(true)
+    const res = await onStopLeadFollowUps(leadId)
+    setStopping(false)
+    if (res.ok && nurture) setNurture({ ...nurture, status: 'STOPPED', stopReason: 'manual', nextAt: null })
+  }
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
@@ -81,6 +108,29 @@ export function LeadCommunications({ leadId, deliveries, whatsappActive, hasPhon
           </p>
         </div>
       </div>
+
+      {nurture && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded bg-muted/50 px-3 py-2 text-xs">
+          <span>
+            Automatic follow-ups:{' '}
+            {nurture.status === 'ACTIVE'
+              ? `${nurture.step} sent${nurture.nextAt ? `, next ${format(nurture.nextAt)}` : ''}`
+              : nurture.status === 'COMPLETED'
+                ? `all ${nurture.step} sent`
+                : `stopped after ${nurture.step}, because ${STOP_REASONS[nurture.stopReason ?? ''] ?? nurture.stopReason ?? 'they were stopped'}`}
+          </span>
+          {nurture.status === 'ACTIVE' && (
+            <button
+              type="button"
+              className="rounded border px-2 py-0.5 hover:bg-background disabled:opacity-50"
+              onClick={() => void stopFollowUps()}
+              disabled={stopping}
+            >
+              {stopping ? 'Stopping…' : 'Stop follow-ups'}
+            </button>
+          )}
+        </div>
+      )}
 
       {message && <p className="mt-3 text-xs text-muted-foreground">{message}</p>}
 

@@ -17,6 +17,7 @@ import { LEAD_STAGE_LABELS, allowedLeadTransitions } from '@/lib/lead-stages'
 import {
   LeadCommunications,
   type DeliveryRow,
+  type NurtureState,
 } from '@/components/dashboard/communications/lead-communications'
 
 type FollowUp = {
@@ -71,6 +72,7 @@ type Props = {
   communications?: {
     deliveries: DeliveryRow[]
     whatsapp: { isActive: boolean } | null
+    nurture?: NurtureState
   }
 }
 
@@ -400,6 +402,7 @@ export function LeadDetailClient({
         deliveries={communications?.deliveries ?? []}
         whatsappActive={Boolean(communications?.whatsapp?.isActive)}
         hasPhone={Boolean(customer.phone)}
+        nurture={communications?.nurture ?? null}
       />
 
       <section className="rounded border p-4">

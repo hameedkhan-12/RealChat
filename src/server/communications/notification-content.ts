@@ -16,6 +16,17 @@ import {
 } from './templates/visitor-confirmation'
 import { buildHandoffEmail } from './templates/handoff'
 import type { CompanyContext, LeadEmailContext } from './templates/types'
+import {
+  buildDailyDigestEmail,
+  buildLeadNurtureEmail,
+  buildLeadNurtureWhatsAppParameters,
+  buildVisitFollowUpEmail,
+  buildVisitFollowUpWhatsAppParameters,
+  buildVisitReminderEmail,
+  buildVisitReminderWhatsAppParameters,
+} from './templates/follow-ups'
+import { buildDigestData } from '@/server/follow-ups/digest'
+import { formatVisitTime } from '@/server/follow-ups/time'
 
 type DeliverySource = {
   domainId: string
@@ -101,6 +112,53 @@ export async function renderNotification(
   }
 
   const lead = await leadContext()
+
+  const whatsapp = (eventType: CommunicationEventType, parameters: string[]): RenderedNotification | null => {
+    const template = whatsappTemplateFor(eventType)
+    return template
+      ? { channel: 'WHATSAPP', content: { templateName: template.name, languageCode: 'en', parameters: parameters.slice(0, template.parameters) } }
+      : null
+  }
+
+  // Customer follow-ups, visit messages and the team's daily summary.
+  if (delivery.eventType === 'LEAD_NURTURE') {
+    if (!lead) return null
+    const base = { companyName: company.name, customerName: lead.customer.name, projectName: lead.projectName }
+    return delivery.channel === 'EMAIL'
+      ? { channel: 'EMAIL', content: buildLeadNurtureEmail({ ...base, step: metadata.step ?? 1 }) }
+      : whatsapp('LEAD_NURTURE', buildLeadNurtureWhatsAppParameters(base))
+  }
+  if (delivery.eventType === 'VISIT_REMINDER' || delivery.eventType === 'VISIT_FOLLOW_UP') {
+    if (!metadata.bookingId) return null
+    const booking = await client.booking.findFirst({
+      where: { id: metadata.bookingId, domainId: delivery.domainId },
+      select: { status: true, name: true, startsAt: true },
+    })
+    // A visit cancelled after the message was queued gets no reminder.
+    if (!booking || booking.status !== 'CONFIRMED') return null
+    const base = { companyName: company.name, customerName: booking.name }
+    if (delivery.eventType === 'VISIT_FOLLOW_UP') {
+      return delivery.channel === 'EMAIL'
+        ? { channel: 'EMAIL', content: buildVisitFollowUpEmail(base) }
+        : whatsapp('VISIT_FOLLOW_UP', buildVisitFollowUpWhatsAppParameters(base))
+    }
+    const when = formatVisitTime(booking.startsAt, company.timezone)
+    return delivery.channel === 'EMAIL'
+      ? { channel: 'EMAIL', content: buildVisitReminderEmail({ ...base, when, reminder: metadata.reminder ?? '24h' }) }
+      : whatsapp('VISIT_REMINDER', buildVisitReminderWhatsAppParameters({ ...base, when }))
+  }
+  if (delivery.eventType === 'DAILY_DIGEST') {
+    if (delivery.channel !== 'EMAIL') return null
+    const data = await buildDigestData(delivery.domainId, new Date(), company.timezone)
+    return {
+      channel: 'EMAIL',
+      content: buildDailyDigestEmail({
+        companyName: company.name,
+        ...data,
+        leadsUrl: `${company.dashboardBaseUrl.replace(/\/$/, '')}/leads`,
+      }),
+    }
+  }
 
   if (delivery.channel === 'EMAIL' && delivery.eventType === 'LEAD_CREATED' && lead) {
     return {
