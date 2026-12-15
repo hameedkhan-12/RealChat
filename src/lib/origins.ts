@@ -22,3 +22,21 @@ export function normalizeOrigins(list: string[], max = 10): string[] {
   }
   return [...out]
 }
+
+/** "https://www.Example.com/contact" → "example.com". */
+export function normalizeWebsiteHost(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/[/?#].*$/, '')
+    .replace(/:\d+$/, '')
+}
+
+const HOST = /^((?!-)[a-z0-9-]{1,63}(?<!-)\.)+[a-z]{2,63}$/
+
+/** A bare public host name such as example.com or homes.com.pk. */
+export function isWebsiteHost(value: string): boolean {
+  return value.length <= 253 && HOST.test(value)
+}

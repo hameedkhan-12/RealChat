@@ -16,6 +16,7 @@ import {
   onSendTestWebhook,
   onUpdateWebhookEndpoint,
 } from '@/actions/webhooks'
+import { PLAN_ERROR_MESSAGES } from '@/lib/plans'
 
 type Delivery = {
   id: string
@@ -42,6 +43,7 @@ const ERRORS: Record<string, string> = {
   WEBHOOK_URL_PRIVATE: 'The URL must be a public address, not localhost or a private network.',
   WEBHOOK_ENDPOINT_LIMIT: 'You can add up to 10 endpoints.',
   VALIDATION: 'Choose at least one event.',
+  ...PLAN_ERROR_MESSAGES,
 }
 const errorText = (res: { ok: boolean; error?: string }, fallback: string) =>
   (res.error && ERRORS[res.error]) || fallback

@@ -2,6 +2,7 @@ import 'server-only'
 import type { Prisma } from '@prisma/client'
 import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/errors'
+import { assertWithinLimit, workspaceIdOf } from '@/server/billing'
 
 export type SaveNumberInput = {
   domainId: string
@@ -42,9 +43,13 @@ const CONFIG_SELECT = {
 export async function saveWhatsAppNumber(tx: Prisma.TransactionClient, input: SaveNumberInput) {
   const existing = await tx.whatsAppConfig.findUnique({
     where: { phoneNumberId: input.phoneNumberId },
-    select: { id: true, domainId: true },
+    select: { id: true, domainId: true, isActive: true },
   })
   if (existing && existing.domainId !== input.domainId) throw new HttpError(409, 'PHONE_NUMBER_IN_USE')
+  // A new active number, or turning an inactive one on, uses up a plan slot.
+  if (input.isActive && !existing?.isActive) {
+    await assertWithinLimit(await workspaceIdOf(input.domainId, tx), 'whatsappNumbers', { db: tx })
+  }
   const hasDefault = await tx.whatsAppConfig.count({
     where: { domainId: input.domainId, isDefault: true, ...(existing ? { id: { not: existing.id } } : {}) },
   })

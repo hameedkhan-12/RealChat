@@ -23,6 +23,27 @@ enum WorkspaceStatus {
   SUSPENDED
 }
 
+/// Plan tiers. Limits and features for each live in src/lib/plans.ts.
+enum PlanTier {
+  TRIAL
+  STARTER
+  GROWTH
+  AGENCY
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+enum PlanRequestStatus {
+  PENDING
+  DONE
+  DISMISSED
+}
+
 /**
  * A customer-facing entry point. A WIDGET channel is backed by a Domain and a
  * WHATSAPP channel by a WhatsAppConfig until those tables are folded in.
@@ -243,18 +264,28 @@ enum LeadConversionEventType {
  * domains, WhatsApp numbers) and its members work all of them from one inbox.
  */
 model Workspace {
-  id         String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name       String
-  slug       String          @unique
-  status     WorkspaceStatus @default(ACTIVE)
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name               String
+  slug               String             @unique
+  status             WorkspaceStatus    @default(ACTIVE)
   /**
    * Set when the workspace is linked to a Clerk Organization.
    */
-  clerkOrgId String?         @unique
-  createdAt  DateTime        @default(now())
-  updatedAt  DateTime        @updatedAt
+  clerkOrgId         String?            @unique
+  /// What the workspace pays for, and whether it is paid up. Payments (a
+  /// gateway or a manual bank transfer recorded by a platform admin) only
+  /// change these four fields.
+  plan               PlanTier           @default(TRIAL)
+  subscriptionStatus SubscriptionStatus @default(TRIALING)
+  trialEndsAt        DateTime?
+  currentPeriodEnd   DateTime?
+  /// Set when the owner finishes the first-run setup.
+  onboardedAt        DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
 
   members           WorkspaceMember[]
+  planRequests      PlanRequest[]
   domains           Domain[]
   channels          Channel[]
   contactIdentities ContactIdentity[]
@@ -1242,6 +1273,23 @@ model AiUsageEvent {
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 
   @@index([domainId, createdAt])
+}
+
+/// An owner asked to change plan. A platform admin completes it once paid.
+model PlanRequest {
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId       String            @db.Uuid
+  plan              PlanTier
+  requestedByUserId String?           @db.Uuid
+  note              String?
+  status            PlanRequestStatus @default(PENDING)
+  handledAt         DateTime?
+  createdAt         DateTime          @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([workspaceId, createdAt])
 }
 
 /// Automatic customer follow-ups for one lead. `step` is how many were sent.

@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { AiAgentTestChat } from './ai-agent-test-chat'
 import { onGetAiAgentSettings, onUpdateAiAgentSettings, type AiAgentOverview } from '@/actions/ai-agent'
+import { planErrorText } from '@/lib/plans'
 
 type Props = { domainId: string; canEdit: boolean }
 
@@ -44,7 +45,7 @@ export function AiAgentSettings({ domainId, canEdit }: Props) {
       instructions: data.instructions,
     })
     setSaving(false)
-    setMessage(res.ok ? 'AI sales agent saved.' : 'Could not save the AI sales agent.')
+    setMessage(res.ok ? 'AI sales agent saved.' : (planErrorText(res.error) ?? 'Could not save the AI sales agent.'))
   }
 
   return (

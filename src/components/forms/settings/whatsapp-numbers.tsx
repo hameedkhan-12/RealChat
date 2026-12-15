@@ -9,6 +9,7 @@ import {
   onSetDefaultWhatsAppNumber,
 } from '@/actions/communications'
 import { onSyncWhatsAppTemplates } from '@/actions/whatsapp-templates'
+import { planErrorText } from '@/lib/plans'
 
 type FacebookSdk = {
   init: (options: Record<string, unknown>) => void
@@ -73,8 +74,10 @@ function isFacebookOrigin(origin: string) {
   }
 }
 
-const errorText = (res: unknown, fallback: string) =>
-  (res as { error?: string } | undefined)?.error ?? fallback
+const errorText = (res: unknown, fallback: string) => {
+  const error = (res as { error?: string } | undefined)?.error
+  return planErrorText(error) ?? error ?? fallback
+}
 
 /** Connected numbers plus self-serve onboarding through Meta's Embedded Signup. */
 export function WhatsAppNumbers({ domainId }: { domainId: string }) {

@@ -1,11 +1,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { client } from '@/lib/prisma'
 import { requireUser, requireDomainAccess } from '@/lib/auth'
+import { assertWithinLimit } from '@/server/billing'
+import { HttpError } from '@/lib/errors'
 
-vi.mock('@/lib/prisma', () => ({
-  client: {
-    domainInvite: { create: vi.fn() },
-  },
+vi.mock('@/lib/prisma', () => {
+  const client: Record<string, unknown> = { domainInvite: { create: vi.fn() } }
+  client.$transaction = vi.fn((fn: (tx: unknown) => unknown) => fn(client))
+  return { client }
+})
+vi.mock('@/server/billing', () => ({
+  workspaceIdOf: vi.fn().mockResolvedValue('w1'),
+  assertWithinLimit: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/lib/auth', () => ({
   requireUser: vi.fn().mockResolvedValue({ user: { id: 'u1' }, clerk: {} }),
@@ -46,6 +52,19 @@ describe('invite create', () => {
     const res = await POST(req)
     expect(res.status).toBe(200)
     expect(requireDomainAccess).toHaveBeenCalledWith(domainId, 'OWNER')
+    expect(assertWithinLimit).toHaveBeenCalledWith('w1', 'seats', expect.objectContaining({ db: expect.anything() }))
+  })
+
+  it('returns 402 when the plan has no free seat', async () => {
+    vi.mocked(assertWithinLimit).mockRejectedValueOnce(new HttpError(402, 'PLAN_LIMIT', { limit: 'seats', used: 3, max: 3 }))
+    const req = new Request('http://localhost/api/agent/invite/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ domainId: '11111111-2222-3333-4444-555555555555', email: 'a@b.com' }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(402)
+    expect(client.domainInvite.create).not.toHaveBeenCalled()
   })
 
   it('rejects unauthorized users', async () => {

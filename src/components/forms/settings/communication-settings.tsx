@@ -6,6 +6,7 @@ import {
   onUpdateNotificationSettings,
 } from '@/actions/communications'
 import { WhatsAppNumbers } from './whatsapp-numbers'
+import { planErrorText } from '@/lib/plans'
 
 type NotificationValues = {
   notificationEmails: string[]
@@ -81,7 +82,11 @@ export function CommunicationSettings({ domainId, role, notifications, whatsapp 
       displayPhoneNumber: wa.displayPhoneNumber.trim() || null,
       accessToken: wa.accessToken.trim(),
     })
-    setMessage(res?.ok ? 'WhatsApp configured and enabled.' : (res as any)?.error || 'Could not save')
+    setMessage(
+      res?.ok
+        ? 'WhatsApp configured and enabled.'
+        : planErrorText((res as any)?.error) ?? ((res as any)?.error || 'Could not save')
+    )
     if (res?.ok) setWa((prev) => ({ ...prev, accessToken: '' }))
     setBusy(null)
   }

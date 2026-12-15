@@ -25,7 +25,7 @@ export const onLoginUser = async () => {
       where: { clerkId: user.id },
       select: { fullname: true, id: true, type: true },
     })
-    if (!authenticated) return { status: 400 }
+    if (!authenticated) return { status: 404 }
     const domains = await onGetAllAccountDomains()
     return { status: 200, user: authenticated, domain: domains?.domains ?? [] }
   } catch {

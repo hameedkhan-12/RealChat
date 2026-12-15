@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { client } from '@/lib/prisma'
 import { requireDomainAccess } from '@/lib/auth'
 import { action } from '@/lib/action'
+import { assertFeature, workspaceIdOf } from '@/server/billing'
 import { getAgentProvider, monthStart, previewSalesAgent, type AgentPreviewResult } from '@/server/agent/run'
 import { rateLimit } from '@/lib/rate-limit'
 import { goLiveChecks, type GoLiveCheck } from '@/server/agent/go-live'
@@ -74,6 +75,7 @@ export const onUpdateAiAgentSettings = async (domainId: string, input: AiAgentSe
     const id = DomainId.parse(domainId)
     await requireDomainAccess(id, 'OWNER')
     const data = AiAgentSettingsSchema.parse(input)
+    if (data.enabled) await assertFeature(await workspaceIdOf(id), 'aiAgent')
     const values = {
       aiAgentEnabled: data.enabled,
       aiAgentMonthlyReplyLimit: data.monthlyReplyLimit,

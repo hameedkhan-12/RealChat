@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { onGetFollowUpSettings, onUpdateFollowUpSettings, type FollowUpOverview } from '@/actions/follow-up-settings'
+import { planErrorText } from '@/lib/plans'
 
 type Props = { domainId: string; canEdit: boolean }
 
@@ -54,7 +55,11 @@ export function FollowUpSettings({ domainId, canEdit }: Props) {
       dailyDigestEnabled: data.dailyDigestEnabled,
     })
     setSaving(false)
-    setMessage(res.ok ? 'Follow-ups saved.' : 'Could not save. Use 1 to 5 increasing numbers of days, up to 60.')
+    setMessage(
+      res.ok
+        ? 'Follow-ups saved.'
+        : (planErrorText(res.error) ?? 'Could not save. Use 1 to 5 increasing numbers of days, up to 60.')
+    )
   }
 
   const toggle = (key: 'followUpsEnabled' | 'visitWhatsAppEnabled' | 'dailyDigestEnabled', label: string, help: string) => (

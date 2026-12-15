@@ -11,6 +11,11 @@ import { RecentConversations } from '@/components/dashboard/recent-conversations
 import { StatCard } from '@/components/dashboard/stat-card'
 import { UpcomingBookings } from '@/components/dashboard/upcoming-bookings'
 import { PageContainer } from '@/components/shell/page'
+import { SetupChecklist } from '@/components/dashboard/setup-checklist'
+import { pickWebsite } from '@/lib/current-website'
+import { requireUser } from '@/lib/auth'
+import { client } from '@/lib/prisma'
+import { getSetupSteps, type SetupStep } from '@/server/onboarding'
 import { buttonVariants } from '@/components/ui/button'
 import type { ConversationStats } from '@/lib/dashboard'
 import { cn } from '@/lib/utils'
@@ -32,7 +37,21 @@ import {
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
-const Page = async () => {
+/** Setup steps for the current website, for its owners only. */
+async function ownerSetup(domains: { id: string; name: string }[]) {
+  const website = await pickWebsite(domains)
+  if (!website) return null
+  const { user } = await requireUser()
+  const member = await client.domainMember.findUnique({
+    where: { domainId_userId: { domainId: website.id, userId: user.id } },
+    select: { role: true },
+  })
+  if (member?.role !== 'OWNER') return null
+  const steps: SetupStep[] = await getSetupSteps(website.id)
+  return { steps, websiteName: website.name }
+}
+
+const Page = async ({ searchParams }: { searchParams: Promise<{ welcome?: string }> }) => {
   const [user, clientsRes, bookingsRes, statsRes, overviewRes, account] = await Promise.all([
     currentUser(),
     getUserClients(),
@@ -42,6 +61,7 @@ const Page = async () => {
     onGetAllAccountDomains(),
   ])
   const websiteCount = account?.domains?.length ?? 0
+  const [setup, sp] = await Promise.all([ownerSetup(account?.domains ?? []).catch(() => null), searchParams])
 
   const clients = clientsRes?.ok ? (clientsRes.data as number) : 0
   const bookings = bookingsRes?.ok ? (bookingsRes.data as number) : 0
@@ -99,6 +119,8 @@ const Page = async () => {
               Some figures couldn&apos;t be loaded. Refresh the page to try again.
             </p>
           )}
+
+          {setup && <SetupChecklist steps={setup.steps} websiteName={setup.websiteName} welcome={sp.welcome === '1'} />}
 
           <AttentionBanner items={attention} />
 

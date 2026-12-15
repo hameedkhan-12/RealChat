@@ -3,6 +3,7 @@
 import { z } from 'zod'
 import { client } from '@/lib/prisma'
 import { action } from '@/lib/action'
+import { assertFeature, workspaceIdOf } from '@/server/billing'
 import { requireDomainAccess } from '@/lib/auth'
 import { HttpError } from '@/lib/errors'
 import { encryptSecret } from '@/lib/secret-box'
@@ -79,6 +80,7 @@ export const onCreateWebhookEndpoint = async (domainId: string, input: z.input<t
     await requireDomainAccess(Id.parse(domainId), 'OWNER')
     const data = CreateEndpoint.parse(input)
     const url = checkedUrl(data.url)
+    await assertFeature(await workspaceIdOf(domainId), 'crmWebhooks')
     const count = await client.webhookEndpoint.count({ where: { domainId } })
     if (count >= MAX_ENDPOINTS) throw new HttpError(409, 'WEBHOOK_ENDPOINT_LIMIT')
     const secret = generateWebhookSecret()

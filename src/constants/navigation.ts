@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Building2,
   Code2,
+  CreditCard,
   GitBranch,
   Inbox,
   KanbanSquare,
@@ -65,6 +66,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Availability', href: '/availability', icon: CalendarClock, description: 'When visitors can book visits and reach your team.' },
       { label: 'Install widget', href: '/embed', icon: Code2, description: 'The code to add the chat widget to your website.' },
       { label: 'Team', href: '/team', icon: Users, description: 'Who can see and answer conversations.' },
+      { label: 'Plan and billing', href: '/billing', icon: CreditCard, description: 'Your plan, what you have used this month, and upgrades.' },
     ],
   },
 ]

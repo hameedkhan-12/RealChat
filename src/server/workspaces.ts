@@ -1,6 +1,7 @@
 import 'server-only'
 import crypto from 'crypto'
 import type { Prisma } from '@prisma/client'
+import { trialEnd } from '@/server/billing'
 
 type Tx = Prisma.TransactionClient
 
@@ -16,7 +17,8 @@ export function generateWorkspaceSlug(): string {
  */
 export async function ensureOwnerWorkspace(
   tx: Tx,
-  user: { id: string; fullname: string }
+  user: { id: string; fullname: string },
+  options: { name?: string; now?: Date } = {}
 ): Promise<string> {
   const owned = await tx.workspaceMember.findFirst({
     where: { userId: user.id, role: 'OWNER' },
@@ -27,8 +29,12 @@ export async function ensureOwnerWorkspace(
 
   const workspace = await tx.workspace.create({
     data: {
-      name: `${user.fullname} workspace`.slice(0, 120),
+      name: (options.name?.trim() || `${user.fullname} workspace`).slice(0, 120),
       slug: generateWorkspaceSlug(),
+      // New workspaces start a free trial of the Growth features.
+      plan: 'TRIAL',
+      subscriptionStatus: 'TRIALING',
+      trialEndsAt: trialEnd(options.now),
       members: { create: { userId: user.id, role: 'OWNER' } },
     },
     select: { id: true },

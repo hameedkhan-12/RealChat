@@ -2,6 +2,7 @@ import 'server-only'
 import { client } from '@/lib/prisma'
 import { getEnv } from '@/env'
 import { logger } from '@/lib/logger'
+import { aiRepliesLeft } from '@/server/billing'
 import { AGENT_TOOLS, runAgentTool, type AgentChannel, type AgentContext, type ToolEffect } from '@/server/agent/tools'
 import { AnthropicProvider } from '@/server/agent/anthropic'
 import {
@@ -280,7 +281,14 @@ export async function runSalesAgent(input: AgentRunInput): Promise<AgentRunResul
   const provider = input.provider === undefined ? getAgentProvider() : input.provider
   if (!provider) return { status: 'unavailable', reason: 'not_configured' }
 
-  if ((await countAgentRepliesThisMonth(input.domainId, now)) >= bot.aiAgentMonthlyReplyLimit) {
+  // Two caps: the owner's own monthly limit for this website, and the plan's
+  // reply allowance shared by every website in the workspace (0 when the plan
+  // has no AI agent or has lapsed).
+  const [repliesThisMonth, planRepliesLeft] = await Promise.all([
+    countAgentRepliesThisMonth(input.domainId, now),
+    aiRepliesLeft(input.domainId, now),
+  ])
+  if (repliesThisMonth >= bot.aiAgentMonthlyReplyLimit || planRepliesLeft <= 0) {
     return { status: 'unavailable', reason: 'limit_reached' }
   }
 
