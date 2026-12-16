@@ -1,7 +1,7 @@
 'use server'
 
 import { client } from '@/lib/prisma'
-import { currentUser } from '@clerk/nextjs/server'
+import { getSignedInClerk } from '@/lib/auth'
 import { logger } from '@/lib/logger'
 import type { ActionResult } from './index'
 
@@ -41,9 +41,9 @@ const EMPTY_OVERVIEW: DashboardOverview = {
  * signed-in user is a member of (same scoping rule as getUserConversationStats).
  */
 export const getDashboardOverview = async (): Promise<ActionResult<DashboardOverview>> => {
+  const user = await getSignedInClerk()
+  if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
-    const user = await currentUser()
-    if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
 
     const dbUser = await client.user.findUnique({ where: { clerkId: user.id }, select: { id: true } })
     if (!dbUser) return { ok: false, error: 'User not found', status: 404 }

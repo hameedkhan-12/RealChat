@@ -1,8 +1,8 @@
 'use server'
 
 import { client } from '@/lib/prisma'
-import { clerkClient, currentUser } from '@clerk/nextjs/server'
-import { requireDomainAccess } from '@/lib/auth'
+import { clerkClient } from '@clerk/nextjs/server'
+import { requireDomainAccess, getSignedInClerk } from '@/lib/auth'
 import { action } from '@/lib/action'
 import { logger } from '@/lib/logger'
 import { z } from 'zod'
@@ -29,7 +29,7 @@ export const onIntegrateDomain = async (
   allowedOrigins?: string[],
   timezone?: string
 ): Promise<ActionResult> => {
-  const user = await currentUser()
+  const user = await getSignedInClerk()
   if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
     const dbUser = await client.user.findUnique({
@@ -51,7 +51,7 @@ export const onIntegrateDomain = async (
 export const onGetSubscriptionPlan = async () => null
 
 export const onGetAllAccountDomains = async () => {
-  const user = await currentUser()
+  const user = await getSignedInClerk()
   if (!user) return
   try {
     const dbUser = await client.user.findUnique({
@@ -94,7 +94,7 @@ export const onGetAllAccountDomains = async () => {
 
 export const onUpdatePassword = async (password: string) => {
   try {
-    const user = await currentUser()
+    const user = await getSignedInClerk()
     if (!user) return null
     const clerk = await clerkClient()
     await clerk.users.updateUser(user.id, { password })
@@ -106,7 +106,7 @@ export const onUpdatePassword = async (password: string) => {
 }
 
 export const onGetCurrentDomainInfo = async (domain: string) => {
-  const user = await currentUser()
+  const user = await getSignedInClerk()
   if (!user) return
   try {
     const dbUser = await client.user.findUnique({ where: { clerkId: user.id }, select: { id: true } })

@@ -53,21 +53,14 @@ export default async function ConversationDetailPage({
     notFound()
   }
 
-  // Fetch messages and customer answers in parallel (both tenant-scoped)
-  const [messagesRes, answersRes] = await Promise.all([
+  // Messages, customer answers and the assigned agent's name, all at once.
+  const [messagesRes, answersRes, assignedAgent] = await Promise.all([
     onGetChatMessages(conversationId),
     onGetCustomerAnswers(room.customerId),
+    room.assignedToUserId
+      ? client.user.findUnique({ where: { id: room.assignedToUserId }, select: { id: true, fullname: true } })
+      : null,
   ])
-
-  // Resolve assigned agent name
-  let assignedAgent = null
-  if (room.assignedToUserId) {
-    const user = await client.user.findUnique({
-      where: { id: room.assignedToUserId },
-      select: { id: true, fullname: true },
-    })
-    if (user) assignedAgent = { id: user.id, fullname: user.fullname }
-  }
 
   const messagesData = messagesRes?.ok ? (messagesRes.data as any[]) : []
   const roomData = messagesData[0]

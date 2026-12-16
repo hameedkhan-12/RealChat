@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { handle, readJson, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
-import { requireUser } from '@/lib/auth'
+import { requireUserWithEmail } from '@/lib/auth'
 import { client } from '@/lib/prisma'
 import { hashToken } from '@/lib/session'
 import { z } from 'zod'
@@ -16,7 +16,7 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   const rl = await rateLimit(`invite:accept:${ip}`, 20, 60, true)
   if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
 
-  const { user, clerk } = await requireUser()
+  const { user, email } = await requireUserWithEmail()
 
   const input = await readJson(req, AcceptInviteBody, 4096)
 
@@ -29,7 +29,7 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   if (!invite) throw new HttpError(403, 'INVALID_TOKEN')
   if (invite.acceptedAt !== null) throw new HttpError(403, 'TOKEN_ALREADY_USED')
   if (invite.expiresAt < new Date()) throw new HttpError(403, 'TOKEN_EXPIRED')
-  if (invite.email.toLowerCase() !== (clerk.primaryEmailAddress?.emailAddress ?? '').toLowerCase()) {
+  if (invite.email.toLowerCase() !== (email ?? '')) {
     throw new HttpError(403, 'WRONG_EMAIL')
   }
 

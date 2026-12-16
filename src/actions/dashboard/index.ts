@@ -1,8 +1,7 @@
 'use server'
 
 import { client } from '@/lib/prisma'
-import { currentUser } from '@clerk/nextjs/server'
-import { requireDomainAccess } from '@/lib/auth'
+import { requireDomainAccess, getSignedInClerk } from '@/lib/auth'
 import { logger } from '@/lib/logger'
 
 export type ActionResult<T = unknown> =
@@ -10,9 +9,9 @@ export type ActionResult<T = unknown> =
   | { ok: false; error: string; status?: number }
 
 export const getUserClients = async (): Promise<ActionResult> => {
+  const user = await getSignedInClerk()
+  if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
-    const user = await currentUser()
-    if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
     return {
       ok: true,
       data: await client.customer.count({
@@ -30,9 +29,9 @@ export const getUserBalance = async (): Promise<ActionResult> => {
 }
 
 export const getUserPlanInfo = async (): Promise<ActionResult> => {
+  const user = await getSignedInClerk()
+  if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
-    const user = await currentUser()
-    if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
     const dbUser = await client.user.findUnique({
       where: { clerkId: user.id },
       select: { _count: { select: { memberships: true } } },
@@ -62,9 +61,9 @@ export const getUserTransactions = async (): Promise<ActionResult> => {
 /* ============ CONVERSATION STATS ============ */
 
 export const getUserConversationStats = async (): Promise<ActionResult> => {
+  const user = await getSignedInClerk()
+  if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
-    const user = await currentUser()
-    if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
 
     const dbUser = await client.user.findUnique({
       where: { clerkId: user.id },
