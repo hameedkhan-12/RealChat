@@ -6,6 +6,7 @@ import { client } from '@/lib/prisma'
 import { hashToken } from '@/lib/session'
 import crypto from 'crypto'
 import { z } from 'zod'
+import { assertWithinLimit, workspaceIdOf } from '@/server/billing'
 
 const CreateInviteBody = z.object({
   domainId: z.string().uuid(),
@@ -28,15 +29,18 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   const tokenHash = hashToken(token)
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
 
-  const invite = await client.domainInvite.create({
-    data: {
-      domainId: input.domainId,
-      email: input.email.toLowerCase(),
-      role: 'AGENT',
-      tokenHash,
-      expiresAt,
-    },
-    select: { id: true, email: true, expiresAt: true },
+  const invite = await client.$transaction(async (tx) => {
+    await assertWithinLimit(await workspaceIdOf(input.domainId, tx), 'seats', { db: tx })
+    return tx.domainInvite.create({
+      data: {
+        domainId: input.domainId,
+        email: input.email.toLowerCase(),
+        role: 'AGENT',
+        tokenHash,
+        expiresAt,
+      },
+      select: { id: true, email: true, expiresAt: true },
+    })
   })
 
   // NOTE: The raw token is never returned to the client. It is sent via

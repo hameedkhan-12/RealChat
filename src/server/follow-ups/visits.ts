@@ -4,6 +4,7 @@ import { client } from '@/lib/prisma'
 import { normalizeWhatsAppId, WHATSAPP_TEMPLATES } from '@/lib/communications'
 import { enqueueDelivery } from '@/server/communications/delivery-store'
 import { nextDaytime } from '@/server/follow-ups/time'
+import { resolvePlan, type PlanTier, type SubscriptionStatus } from '@/lib/plans'
 
 const HOUR = 3_600_000
 
@@ -16,6 +17,7 @@ type BookingRow = {
   domain: {
     timezone: string
     chatBot: { visitWhatsAppEnabled: boolean } | null
+    workspace: { plan: PlanTier; subscriptionStatus: SubscriptionStatus; trialEndsAt: Date | null; currentPeriodEnd: Date | null }
     whatsAppConfigs: { id: string }[]
     whatsAppTemplates: { name: string }[]
   }
@@ -31,6 +33,7 @@ const bookingSelect = {
     select: {
       timezone: true,
       chatBot: { select: { visitWhatsAppEnabled: true } },
+      workspace: { select: { plan: true, subscriptionStatus: true, trialEndsAt: true, currentPeriodEnd: true } },
       whatsAppConfigs: { where: { isActive: true }, select: { id: true }, take: 1 },
       whatsAppTemplates: {
         where: { name: { in: [WHATSAPP_TEMPLATES.VISIT_REMINDER.name, WHATSAPP_TEMPLATES.VISIT_FOLLOW_UP.name] as string[] }, status: 'APPROVED' },
@@ -46,7 +49,8 @@ async function enqueueForBooking(
   b: BookingRow,
   eventType: 'VISIT_REMINDER' | 'VISIT_FOLLOW_UP',
   key: string,
-  metadata: { bookingId: string; reminder?: '24h' | '1h' }
+  metadata: { bookingId: string; reminder?: '24h' | '1h' },
+  now: Date
 ) {
   let queued = 0
   const email = b.email?.trim()
@@ -63,8 +67,10 @@ async function enqueueForBooking(
   }
   const phone = normalizeWhatsAppId(b.phone)
   const template = WHATSAPP_TEMPLATES[eventType].name
+  // Emails are part of booking itself; WhatsApp visit messages are a plan feature.
   const whatsappReady =
     b.domain.chatBot?.visitWhatsAppEnabled !== false &&
+    resolvePlan(b.domain.workspace, now).plan.features.followUps &&
     b.domain.whatsAppConfigs.length > 0 &&
     b.domain.whatsAppTemplates.some((t) => t.name === template)
   if (phone && whatsappReady) {
@@ -112,7 +118,7 @@ export async function runVisitMessages(input: { now?: Date; limit?: number } = {
         const claim = await tx.booking.updateMany({ where: { id: b.id, [w.field]: null }, data: { [w.field]: now } })
         // Booked too close to the visit: the confirmation is the reminder.
         if (claim.count === 0 || b.startsAt.getTime() - b.createdAt.getTime() < w.minLead) return false
-        await enqueueForBooking(tx, b, 'VISIT_REMINDER', `visit-reminder-${w.reminder}`, { bookingId: b.id, reminder: w.reminder })
+        await enqueueForBooking(tx, b, 'VISIT_REMINDER', `visit-reminder-${w.reminder}`, { bookingId: b.id, reminder: w.reminder }, now)
         return true
       })
       if (queued) result[w.reminder === '24h' ? 'reminders24h' : 'reminders1h'] += 1
@@ -133,7 +139,7 @@ export async function runVisitMessages(input: { now?: Date; limit?: number } = {
     const queued = await client.$transaction(async (tx) => {
       const claim = await tx.booking.updateMany({ where: { id: b.id, followUpSentAt: null }, data: { followUpSentAt: now } })
       if (claim.count === 0) return false
-      await enqueueForBooking(tx, b, 'VISIT_FOLLOW_UP', 'visit-follow-up', { bookingId: b.id })
+      await enqueueForBooking(tx, b, 'VISIT_FOLLOW_UP', 'visit-follow-up', { bookingId: b.id }, now)
       return true
     })
     if (queued) result.afterVisit += 1

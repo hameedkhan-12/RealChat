@@ -53,6 +53,12 @@ const schema = z.object({
   TRUSTED_PROXY_COUNT: z.coerce.number().int().min(0).max(5).default(1),
   RETENTION_DAYS: z.coerce.number().int().min(30).max(3650).default(365),
   SENTRY_DSN: optional,
+  // Comma-separated emails of the people who run this RealChat install. They
+  // see /admin, get plan upgrade requests and can change any workspace's plan.
+  PLATFORM_ADMIN_EMAILS: z
+    .string()
+    .optional()
+    .transform((v) => (v ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)),
 })
 
 const PROD_REQUIRED = [

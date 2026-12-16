@@ -2,6 +2,8 @@
 
 import { onInviteAgent, onRemoveTeamMember } from '@/actions/settings'
 import React, { useState } from 'react'
+import { toast } from 'sonner'
+import { planErrorText } from '@/lib/plans'
 
 type TeamMember = {
   id?: string
@@ -34,6 +36,8 @@ export function TeamClient({
     if (res?.ok) {
       setInviteEmail('')
       setMembers((prev) => [...prev, { email: inviteEmail, role: 'AGENT', status: 'invited' }])
+    } else {
+      toast.error(planErrorText(res?.error) ?? 'Could not send the invitation.')
     }
     setInviting(false)
   }

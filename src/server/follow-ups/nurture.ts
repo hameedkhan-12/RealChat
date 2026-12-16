@@ -6,6 +6,7 @@ import { logger } from '@/lib/logger'
 import { normalizeWhatsAppId, WHATSAPP_TEMPLATES, type CommunicationChannel } from '@/lib/communications'
 import { enqueueDelivery } from '@/server/communications/delivery-store'
 import { nextDaytime } from '@/server/follow-ups/time'
+import { resolvePlan } from '@/lib/plans'
 
 type Db = Prisma.TransactionClient
 
@@ -30,9 +31,14 @@ const OPEN_STATUSES = ['NEW', 'CONTACTED', 'QUALIFIED'] as const
 export async function enrollLeadInNurture(db: Db, lead: { id: string; domainId: string; createdAt: Date }) {
   const bot = await db.chatBot.findUnique({
     where: { domainId: lead.domainId },
-    select: { followUpsEnabled: true, followUpDelaysHours: true },
+    select: {
+      followUpsEnabled: true,
+      followUpDelaysHours: true,
+      domain: { select: { workspace: { select: { plan: true, subscriptionStatus: true, trialEndsAt: true, currentPeriodEnd: true } } } },
+    },
   })
   if (!bot?.followUpsEnabled) return
+  if (!resolvePlan(bot.domain.workspace, lead.createdAt).plan.features.followUps) return
   const first = bot.followUpDelaysHours[0]
   if (first == null) return
   await db.leadNurture.createMany({
@@ -115,6 +121,7 @@ async function processOne(tx: Db, id: string, now: Date): Promise<Outcome> {
         select: {
           timezone: true,
           chatBot: { select: { followUpsEnabled: true, followUpDelaysHours: true } },
+          workspace: { select: { plan: true, subscriptionStatus: true, trialEndsAt: true, currentPeriodEnd: true } },
           whatsAppConfigs: { where: { isActive: true }, select: { id: true }, take: 1 },
           whatsAppTemplates: {
             where: { name: WHATSAPP_TEMPLATES.LEAD_NURTURE.name, status: 'APPROVED' },
@@ -138,6 +145,7 @@ async function processOne(tx: Db, id: string, now: Date): Promise<Outcome> {
   }
 
   if (!domain.chatBot?.followUpsEnabled) return stop('disabled')
+  if (!resolvePlan(domain.workspace, now).plan.features.followUps) return stop('plan')
   if (!(OPEN_STATUSES as readonly string[]).includes(lead.status)) return stop('progressed')
   if (nurture.step >= delays.length) {
     await tx.leadNurture.update({ where: { id }, data: { status: 'COMPLETED', nextAt: null } })

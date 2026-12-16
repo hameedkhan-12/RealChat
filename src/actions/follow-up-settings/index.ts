@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { client } from '@/lib/prisma'
 import { requireDomainAccess } from '@/lib/auth'
 import { action } from '@/lib/action'
+import { assertFeature, workspaceIdOf } from '@/server/billing'
 import { WHATSAPP_TEMPLATES } from '@/lib/communications'
 
 const DomainId = z.string().uuid()
@@ -89,6 +90,7 @@ export const onUpdateFollowUpSettings = async (domainId: string, input: FollowUp
     const id = DomainId.parse(domainId)
     await requireDomainAccess(id, 'OWNER')
     const data = FollowUpSettingsSchema.parse(input)
+    if (data.followUpsEnabled || data.visitWhatsAppEnabled) await assertFeature(await workspaceIdOf(id), 'followUps')
     const values = {
       followUpsEnabled: data.followUpsEnabled,
       followUpDelaysHours: data.followUpDays.map((d) => Math.round(d * 24)),

@@ -103,7 +103,7 @@ export const useSignUpForm = () => {
             title: 'Success',
             description: 'Account created successfully!',
           })
-          router.push('/dashboard')
+          router.push('/onboarding')
         } else {
           setLoading(false)
           toast({

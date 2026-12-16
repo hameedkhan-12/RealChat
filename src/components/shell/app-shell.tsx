@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils'
 import { SIDEBAR_COOKIE, WEBSITE_COOKIE, writeCookie } from '@/lib/website-cookie'
 import { SidebarContent } from './sidebar'
 import { Topbar } from './topbar'
+import { PlanBanner } from './plan-banner'
+import type { PlanNotice } from '@/lib/plans'
 import { WebsiteProvider, type Website } from './website-context'
 
 type Props = {
@@ -14,10 +16,12 @@ type Props = {
   current: Website | null
   /** From the cookie, so the first paint has the right width. */
   initialCollapsed: boolean
+  /** Trial ending, ended or payment late, for the current website's workspace. */
+  planNotice?: PlanNotice | null
   children: React.ReactNode
 }
 
-export function AppShell({ websites, current, initialCollapsed, children }: Props) {
+export function AppShell({ websites, current, initialCollapsed, planNotice = null, children }: Props) {
   const [collapsed, setCollapsed] = useState(initialCollapsed)
   const pathname = usePathname()
   // The drawer remembers the page it was opened on, so any route change closes it.
@@ -63,6 +67,7 @@ export function AppShell({ websites, current, initialCollapsed, children }: Prop
           </Sheet>
 
           <div className="flex min-w-0 flex-1 flex-col">
+            <PlanBanner notice={planNotice} />
             <Topbar onOpenMenu={() => setMobileOpen(true)} />
             <main className="flex min-h-0 flex-1 flex-col">{children}</main>
           </div>

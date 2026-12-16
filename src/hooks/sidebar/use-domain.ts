@@ -8,6 +8,7 @@ import { usePathname, useRouter } from 'next/navigation'
 
 import { useState } from 'react'
 import { FieldValues, useForm } from 'react-hook-form'
+import { planErrorText } from '@/lib/plans'
 
 const upload = new UploadClient({
   publicKey: process.env.NEXT_PUBLIC_UPLOAD_CARE_PUBLIC_KEY as string,
@@ -49,7 +50,7 @@ export const useDomain = () => {
       setLoading(false)
       toast({
         title: 'Error',
-        description: domain.error ?? 'Failed to add domain',
+        description: planErrorText(domain.error) ?? domain.error ?? 'Failed to add domain',
       })
     }
   })

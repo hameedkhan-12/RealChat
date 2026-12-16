@@ -14,10 +14,10 @@ import { DEFAULT_AVAILABILITY_RULES, emptyWeek, rulesFromWeek } from '@/lib/avai
 import type { AvailabilityPayload, WeekSchedule } from '@/lib/availability'
 import { ExceptionDatesSchema, SaveAvailabilitySchema } from '@/lib/availability-schema'
 import { HttpError } from '@/lib/errors'
-import { ensureOwnerWorkspace } from '@/server/workspaces'
+import { createWebsite } from '@/server/websites'
+import { assertWithinLimit, workspaceIdOf } from '@/server/billing'
 import crypto from 'crypto'
 
-const generatePublicKey = () => crypto.randomBytes(18).toString('hex')
 
 export type ActionResult<T = unknown> =
   | { ok: true; data: T }
@@ -38,50 +38,11 @@ export const onIntegrateDomain = async (
     })
     if (!dbUser) return { ok: false, error: 'User not found', status: 400 }
 
-    const domainExists = await client.domain.findFirst({
-      where: { name: domain, members: { some: { userId: dbUser.id } } },
-    })
-    if (domainExists) return { ok: false, error: 'Domain already exists', status: 400 }
-
-    const publicKey = generatePublicKey()
-    const newDomain = await client.$transaction(async (tx) => {
-      const workspaceId = await ensureOwnerWorkspace(tx, dbUser)
-      return tx.domain.create({
-      data: {
-        workspace: { connect: { id: workspaceId } },
-        channels: {
-          create: {
-            workspace: { connect: { id: workspaceId } },
-            type: 'WIDGET',
-            name: domain,
-            externalId: publicKey,
-          },
-        },
-        name: domain,
-        icon,
-        publicKey,
-        allowedOrigins: normalizeOrigins(allowedOrigins ?? []),
-        timezone: timezone ?? 'UTC',
-        members: { create: { userId: dbUser.id, role: 'OWNER' } },
-        chatBot: { create: { welcomeMessage: 'Hi! How can we help you today?' } },
-        availabilityRules: { create: DEFAULT_AVAILABILITY_RULES },
-        availabilityConfigured: true,
-        flowSteps: {
-          create: [
-            { position: 1, key: 'buy_or_rent', type: 'CHOICE', prompt: 'Are you looking to buy or rent a property?', options: [{ label: 'Buy', value: 'buy', nextStepKey: 'property_type' }, { label: 'Rent', value: 'rent', nextStepKey: 'property_type' }], required: true, mapsTo: 'NONE', isActive: true },
-            { position: 2, key: 'property_type', type: 'CHOICE', prompt: 'What type of property interests you?', options: [{ label: 'Apartment', value: 'apartment' }, { label: 'House', value: 'house' }, { label: 'Villa', value: 'villa' }, { label: 'Office', value: 'office' }], required: true, mapsTo: 'NONE', isActive: true },
-            { position: 3, key: 'budget', type: 'TEXT', prompt: 'What is your budget range?', options: [], required: true, mapsTo: 'NONE', isActive: true },
-            { position: 4, key: 'name', type: 'TEXT', prompt: "May I have your name, please?", options: [], required: true, mapsTo: 'NAME', isActive: true },
-            { position: 5, key: 'email', type: 'EMAIL', prompt: 'What is your email address?', options: [], required: true, mapsTo: 'EMAIL', isActive: true },
-            { position: 6, key: 'phone', type: 'PHONE', prompt: 'What is your phone number?', options: [], required: true, mapsTo: 'PHONE', isActive: true },
-          ],
-        },
-      },
-      })
-    })
+    const newDomain = await createWebsite(dbUser, { name: domain, icon, allowedOrigins, timezone })
     if (newDomain) return { ok: true, data: { message: 'Domain successfully added', domain: newDomain } }
     return { ok: false, error: 'Could not create domain', status: 400 }
   } catch (error) {
+    if (error instanceof HttpError) return { ok: false, error: error.code, status: error.status }
     logger.error('onIntegrateDomain failed', { error: String(error) })
     return { ok: false, error: 'Failed to create domain', status: 500 }
   }
@@ -373,9 +334,12 @@ export const onInviteAgent = async (domainId: string, email: string): Promise<Ac
     const token = crypto.randomBytes(32).toString('hex')
     const tokenHash = hashToken(token)
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-    const invite = await client.domainInvite.create({
-      data: { domainId, email: emailInput, role: 'AGENT', tokenHash, expiresAt },
-      select: { id: true, email: true, expiresAt: true },
+    const invite = await client.$transaction(async (tx) => {
+      await assertWithinLimit(await workspaceIdOf(domainId, tx), 'seats', { db: tx })
+      return tx.domainInvite.create({
+        data: { domainId, email: emailInput, role: 'AGENT', tokenHash, expiresAt },
+        select: { id: true, email: true, expiresAt: true },
+      })
     })
     // NOTE: The raw token is never returned to the client. It is sent via
     // email to the invitee and verified server-side on acceptance.

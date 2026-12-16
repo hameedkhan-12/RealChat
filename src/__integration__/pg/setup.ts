@@ -15,7 +15,10 @@ vi.mock('@/lib/rate-limit', () => ({
   rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 9 }),
   getClientIp: () => '127.0.0.1',
 }))
-vi.mock('@/lib/mail', () => ({ sendMail: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/lib/mail', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/mail')>()),
+  sendMail: vi.fn().mockResolvedValue(undefined),
+}))
 
 /** Required environment for getEnv() validation and real-DB integration tests. */
 beforeAll(() => {
