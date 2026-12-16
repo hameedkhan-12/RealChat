@@ -27,6 +27,11 @@ export type MailInput = {
   attachments?: { filename: string; content: string; contentType: string }[]
 }
 
+/** Connects and authenticates to the SMTP server without sending (preflight). */
+export async function verifyMailTransport(): Promise<void> {
+  await getTransporter().verify()
+}
+
 /** Throws on failure. Callers decide whether to ignore (but must log). */
 export async function sendMail(m: MailInput) {
   const env = getEnv()

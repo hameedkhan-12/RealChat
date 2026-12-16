@@ -1,16 +1,17 @@
 import { NextResponse } from 'next/server'
-import { handle, HttpError } from '@/lib/http'
+import { handle } from '@/lib/http'
+import { requireCronAuth, runCron } from '@/server/cron'
 import { client } from '@/lib/prisma'
 import { getEnv } from '@/env'
 import { enqueueDueFollowUpReminders } from '@/server/communications/communication.service'
 
 async function runHousekeeping(req: Request) {
-  const auth = req.headers.get('authorization') || ''
-  const secret = getEnv().CRON_SECRET
-  if (!secret) throw new HttpError(500, 'CRON_NOT_CONFIGURED')
-  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : ''
-  if (token !== secret) throw new HttpError(401, 'UNAUTHORIZED')
+  requireCronAuth(req)
+  const body = await runCron('housekeeping', housekeeping)
+  return NextResponse.json(body, { headers: { 'Cache-Control': 'no-store' } })
+}
 
+async function housekeeping() {
   const now = new Date()
   const results: string[] = []
 
@@ -35,7 +36,7 @@ async function runHousekeeping(req: Request) {
   })
   results.push(`closedRooms:${closed.count}`)
 
-  return NextResponse.json({ ok: true, results }, { headers: { 'Cache-Control': 'no-store' } })
+  return { ok: true, results }
 }
 
 // Vercel Cron issues GET requests; keep POST for manual/automation callers.

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
-import { handle, HttpError } from '@/lib/http'
-import { getEnv } from '@/env'
+import { handle } from '@/lib/http'
+import { requireCronAuth, runCron } from '@/server/cron'
 import { logger } from '@/lib/logger'
 import {
   enqueueDueFollowUpReminders,
@@ -13,69 +13,39 @@ import { runVisitMessages, type VisitRunResult } from '@/server/follow-ups/visit
 import { queueDailyDigests } from '@/server/follow-ups/digest'
 
 async function runCommunications(req: Request) {
-  const auth = req.headers.get('authorization') || ''
-  const secret = getEnv().CRON_SECRET
-  if (!secret) throw new HttpError(500, 'CRON_NOT_CONFIGURED')
-  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : ''
-  if (token !== secret) throw new HttpError(401, 'UNAUTHORIZED')
+  requireCronAuth(req)
+  const body = await runCron('communications', communications)
+  return NextResponse.json(body, { headers: { 'Cache-Control': 'no-store' } })
+}
 
+/**
+ * One pass: queue what is due, then send. Each step is isolated so one
+ * failing provider does not stop the others; failed steps are reported, and
+ * make the run count as failed in the health check.
+ */
+async function communications() {
   const now = new Date()
-  let reminders = 0
   const empty: ProcessResult = { claimed: 0, sent: 0, retried: 0, failed: 0 }
-  let email = empty
-  let whatsapp = empty
-
-  try {
-    reminders = await enqueueDueFollowUpReminders({ now })
-  } catch (error) {
-    logger.error('follow-up reminder enqueue failed', {
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
-  // Queue first, so this pass's sends include what was just queued.
-  let nurture: NurtureRunResult | null = null
-  let visits: VisitRunResult | null = null
-  let digests = 0
-  const step = async <T>(name: string, run: () => Promise<T>): Promise<T | null> => {
+  const failedSteps: string[] = []
+  const step = async <T>(name: string, run: () => Promise<T>, fallback: T): Promise<T> => {
     try {
       return await run()
     } catch (error) {
+      failedSteps.push(name)
       logger.error(`${name} failed`, { error: error instanceof Error ? error.message : String(error) })
-      return null
+      return fallback
     }
   }
-  nurture = await step('lead follow-ups', () => runLeadNurture({ now }))
-  visits = await step('visit messages', () => runVisitMessages({ now }))
-  digests = (await step('daily digest', () => queueDailyDigests({ now }))) ?? 0
+  // Queue first, so this pass's sends include what was just queued.
+  const remindersQueued = await step('follow-up reminder enqueue', () => enqueueDueFollowUpReminders({ now }), 0)
+  const nurture = await step<NurtureRunResult | null>('lead follow-ups', () => runLeadNurture({ now }), null)
+  const visits = await step<VisitRunResult | null>('visit messages', () => runVisitMessages({ now }), null)
+  const digests = await step('daily digest', () => queueDailyDigests({ now }), 0)
+  const email = await step('email delivery worker', () => processPendingDeliveries({ channel: 'EMAIL', now }), empty)
+  const whatsapp = await step('whatsapp delivery worker', () => processPendingDeliveries({ channel: 'WHATSAPP', now }), empty)
+  const webhooks = await step<WebhookProcessResult>('webhook delivery worker', () => processWebhookDeliveries({ now }), empty)
 
-  try {
-    email = await processPendingDeliveries({ channel: 'EMAIL', now })
-  } catch (error) {
-    logger.error('email delivery worker failed', {
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
-  try {
-    whatsapp = await processPendingDeliveries({ channel: 'WHATSAPP', now })
-  } catch (error) {
-    logger.error('whatsapp delivery worker failed', {
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
-
-  let webhooks: WebhookProcessResult = empty
-  try {
-    webhooks = await processWebhookDeliveries({ now })
-  } catch (error) {
-    logger.error('webhook delivery worker failed', {
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
-
-  return NextResponse.json(
-    { ok: true, remindersQueued: reminders, nurture, visits, digests, email, whatsapp, webhooks },
-    { headers: { 'Cache-Control': 'no-store' } }
-  )
+  return { ok: failedSteps.length === 0, failedSteps, remindersQueued, nurture, visits, digests, email, whatsapp, webhooks }
 }
 
 // Vercel Cron issues GET; POST is kept for manual/automation callers.

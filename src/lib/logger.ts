@@ -36,11 +36,30 @@ export function log(level: Level, msg: string, meta?: Record<string, unknown>) {
   const payload = { level, msg, ...(metaOut ? { meta: metaOut } : {}) }
   if (level === 'error') {
     console.error(JSON.stringify(payload))
-    captureError(new Error(msg), { level, ...(metaOut ?? {}) })
+    void captureError(new Error(msg), { level, ...(metaOut ?? {}) })
+    void emailAlert(msg, metaOut)
   } else if (level === 'warn') {
     console.warn(JSON.stringify(payload))
   } else {
     console.info(JSON.stringify(payload))
+  }
+}
+
+/** Emails operators about production errors (throttled). Node runtime only. */
+async function emailAlert(msg: string, meta?: Record<string, unknown>): Promise<void> {
+  if (process.env.NODE_ENV !== 'production' || process.env.NEXT_RUNTIME === 'edge') return
+  try {
+    const { alertError } = await import('@/server/alerts')
+    const send = () => alertError(msg, meta)
+    try {
+      // Keep a serverless function alive until the email is sent.
+      const { after } = await import('next/server')
+      after(send)
+    } catch {
+      await send() // outside a request: worker, scripts
+    }
+  } catch {
+    // Alerts are best effort; the error is already in the logs.
   }
 }
 

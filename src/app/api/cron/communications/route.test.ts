@@ -7,6 +7,15 @@ import {
 import { GET, POST } from './route'
 
 vi.mock('@/env', () => ({ getEnv: vi.fn() }))
+vi.mock('@/server/cron', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/cron')>()),
+  // The heartbeat table is covered by the Postgres tests.
+  runCron: (_name: string, job: () => Promise<unknown>) => job(),
+}))
+vi.mock('@/server/follow-ups/nurture', () => ({ runLeadNurture: vi.fn().mockResolvedValue({ claimed: 0 }) }))
+vi.mock('@/server/follow-ups/visits', () => ({ runVisitMessages: vi.fn().mockResolvedValue({ reminders24h: 0 }) }))
+vi.mock('@/server/follow-ups/digest', () => ({ queueDailyDigests: vi.fn().mockResolvedValue(0) }))
+vi.mock('@/server/webhooks/deliver', () => ({ processWebhookDeliveries: vi.fn().mockResolvedValue({ claimed: 0 }) }))
 vi.mock('@/server/communications/communication.service', () => ({
   enqueueDueFollowUpReminders: vi.fn(),
   processPendingDeliveries: vi.fn(),
@@ -57,6 +66,15 @@ describe('communications cron', () => {
     expect(processPendingDeliveries).toHaveBeenCalledWith(
       expect.objectContaining({ channel: 'WHATSAPP' })
     )
+  })
+
+  it('reports a failing step without stopping the others', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(processPendingDeliveries).mockRejectedValueOnce(new Error('smtp down'))
+    const res = await POST(req('cron-secret'))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ ok: false, failedSteps: ['email delivery worker'], whatsapp: { sent: 1 } })
+    log.mockRestore()
   })
 
   it('supports GET for Vercel Cron', async () => {

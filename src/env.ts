@@ -4,6 +4,12 @@ import { parseSessionTokenKey } from '@/lib/session'
 
 const optional = z.string().optional()
 
+/** Comma-separated emails, trimmed and lowercased. */
+const emailList = z
+  .string()
+  .optional()
+  .transform((v) => (v ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean))
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().min(1),
@@ -55,10 +61,13 @@ const schema = z.object({
   SENTRY_DSN: optional,
   // Comma-separated emails of the people who run this RealChat install. They
   // see /admin, get plan upgrade requests and can change any workspace's plan.
-  PLATFORM_ADMIN_EMAILS: z
-    .string()
-    .optional()
-    .transform((v) => (v ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)),
+  PLATFORM_ADMIN_EMAILS: emailList,
+  // Who gets an email when the app logs an error in production (throttled).
+  // Defaults to PLATFORM_ADMIN_EMAILS; set to "off" to disable.
+  ALERT_EMAILS: z.string().optional(),
+  // Direct (non-pooled) Postgres URL for migrations and the worker, which need
+  // session features PgBouncer does not offer. Defaults to DATABASE_URL.
+  DIRECT_URL: optional,
 })
 
 const PROD_REQUIRED = [

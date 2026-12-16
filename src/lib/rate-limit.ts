@@ -7,7 +7,7 @@ import { getEnv } from '@/env'
 export type LimitResult = { success: boolean; remaining?: number; reset?: number }
 
 let redis: Redis | null | undefined
-function getRedis(): Redis | null {
+export function getRedis(): Redis | null {
   if (redis !== undefined) return redis
   const url = process.env.UPSTASH_REDIS_REST_URL
   const token = process.env.UPSTASH_REDIS_REST_TOKEN
