@@ -7,6 +7,7 @@ import { run, type TaskList } from 'graphile-worker'
 import { getEnv } from '@/env'
 import { logger } from '@/lib/logger'
 import { client } from '@/lib/prisma'
+import { directDatabaseUrl } from '@/lib/database-url'
 import { TASKS } from '@/server/jobs/queue'
 import { processInboundEvent } from '@/server/communications/whatsapp/inbound-events'
 import { replyOnWhatsAppRooms } from '@/server/agent/whatsapp'
@@ -23,7 +24,8 @@ const taskList: TaskList = {
 async function main() {
   const env = getEnv()
   const runner = await run({
-    connectionString: env.DATABASE_URL,
+    // LISTEN/NOTIFY needs a session, so not the PgBouncer pool.
+    connectionString: directDatabaseUrl(env),
     concurrency: env.WORKER_CONCURRENCY,
     taskList,
     // No cron file: schedules are added here in code when needed.

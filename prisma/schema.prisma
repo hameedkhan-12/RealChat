@@ -1312,3 +1312,18 @@ model LeadNurture {
   @@index([status, nextAt])
   @@index([domainId, status])
 }
+
+/// One row per scheduled endpoint: when it last ran and whether it worked.
+/// Read by /api/health/ready and the admin page to spot a cron that stopped.
+model CronRun {
+  name           String    @id
+  lastStartedAt  DateTime
+  lastFinishedAt DateTime?
+  lastOk         Boolean   @default(false)
+  lastError      String?
+  lastDurationMs Int?
+  lastResult     Json?
+  /// Successful runs since the row was created; cheap evidence the schedule works.
+  okCount        Int       @default(0)
+  updatedAt      DateTime  @updatedAt
+}

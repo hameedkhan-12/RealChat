@@ -4,6 +4,7 @@ import { Prisma as PrismaRuntime } from '@prisma/client'
 import { client } from '@/lib/prisma'
 import type { CommunicationChannel, CommunicationEventType } from '@/lib/communications'
 import type { DeliveryMetadata } from './communication.types'
+import { flushDeliveriesAfterResponse } from './flush'
 
 type Db = Prisma.TransactionClient | typeof client
 
@@ -44,6 +45,7 @@ export async function enqueueDelivery(db: Db, input: EnqueueDeliveryInput): Prom
     ],
     skipDuplicates: true,
   })
+  if (result.count > 0) flushDeliveriesAfterResponse(input.channel)
   return result.count
 }
 

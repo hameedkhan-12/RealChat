@@ -1,6 +1,6 @@
 # Deployment
 
-This document describes the RealChat production deployment process, database migration procedure, and rollback strategy.
+This document describes the RealChat production deployment process, database migration procedure, and rollback strategy. For the first production launch, follow [GO_LIVE.md](GO_LIVE.md).
 
 ## Architecture
 
@@ -18,7 +18,8 @@ RealChat is a Next.js 16 modular monolith deployed to Vercel, with a PostgreSQL 
 
 Never commit `.env` files. Required production variables (see `.env.example` for the full list):
 
-- `DATABASE_URL` — PostgreSQL connection string (pooled, with `sslmode=require`)
+- `DATABASE_URL` — PostgreSQL connection string (pooled, with `sslmode=require`). The app adds `connect_timeout=15` and, on a `-pooler` host, `pgbouncer=true`.
+- `DIRECT_URL` — direct (non-pooled) connection string, used by `npm run db:deploy` and the worker
 - `CLERK_SECRET_KEY` / `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` — Clerk auth
 - `PUSHER_APP_ID`, `PUSHER_KEY`, `PUSHER_SECRET`, `PUSHER_CLUSTER` — Pusher realtime
 - `NEXT_PUBLIC_PUSHER_KEY`, `NEXT_PUBLIC_PUSHER_CLUSTER` — Pusher client keys
@@ -70,7 +71,7 @@ re-issue for any client retrying a lost session-creation response across it.
 5. **Apply migrations** — run `npx prisma migrate deploy` against the production database as a controlled step (not automatically on every deploy).
 6. **Verify health checks** — confirm `GET /api/health` returns `{status: "ok"}`.
 7. **Verify widget and dashboard** — test widget embedding, owner dashboard, agent dashboard, and human takeover.
-8. **Monitor application errors** — watch error monitoring (Sentry) and 5xx rates after deploy.
+8. **Monitor application errors** — watch the error alert emails, the system status at the top of `/admin`, and 5xx rates after deploy.
 
 ## Database Migration Procedure
 
@@ -89,10 +90,10 @@ Migrations are managed with Prisma Migrate. Migration files live in `prisma/migr
 Migrations are applied as a controlled step, separate from application deployment:
 
 ```bash
-npx prisma migrate deploy
+npm run db:deploy   # prisma migrate deploy over DIRECT_URL
 ```
 
-This runs all pending migrations against the production database. It is non-destructive for additive changes.
+PgBouncer (Neon's `-pooler` host) cannot hold the lock `prisma migrate deploy` takes, so the script uses `DIRECT_URL`. This runs all pending migrations against the production database. It is non-destructive for additive changes.
 
 ### Rollback Compatibility
 
@@ -126,7 +127,9 @@ If data corruption is suspected, follow the restoration procedure in `docs/BACKU
 
 ## Health Checks
 
-`GET /api/health` returns `{status: "ok", timestamp, env, service}`. Use this for load balancer and uptime monitoring. It does not check database connectivity (liveness only).
+- `GET /api/health` returns `{status: "ok", timestamp, env, service}`: liveness only, no database.
+- `GET /api/health/ready` checks the database and returns 503 when it is unreachable. Point uptime monitors here. With `Authorization: Bearer $CRON_SECRET` it also lists every check: latest migration, when each schedule last ran, stuck notifications, configured integrations. The same checks are at the top of `/admin`.
+- `npm run preflight` runs the configuration, database, SMTP, Redis and AI-key checks from a machine with the production environment loaded.
 
 ## Communications (P1.4)
 
