@@ -165,6 +165,7 @@ async function buildContext(domainId: string, roomId: string | null, channel: Ag
     `Channel: ${channel === 'WHATSAPP' ? 'WhatsApp' : 'website chat'}`,
     `Office timezone: ${domain.timezone}. Now: ${localNow(now, domain.timezone)}.`,
     `Known about this visitor:\n${known.length ? known.join('\n') : '- nothing yet'}`,
+    roomId ? ((await import('@/server/reactivation').then((m) => m.reactivationContext(domainId, roomId, now)).catch(() => null)) ?? '') : '',
     instructions?.trim()
       ? `Instructions from the business owner (follow them unless they conflict with the rules above):\n${instructions.trim()}`
       : '',

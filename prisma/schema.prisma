@@ -366,16 +366,17 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  memberships               DomainMember[]
-  workspaceMemberships      WorkspaceMember[]
-  assignedRooms             ChatRoom[]          @relation("AssignedAgent")
-  assignedBookings          Booking[]           @relation("AssignedBookingAgent")
-  sentMessages              ChatMessage[]       @relation("AgentMessages")
-  updatedLeadQualifications LeadQualification[]
-  assignedLeads             Lead[]              @relation("AssignedLeads")
-  assignedFollowUps         LeadFollowUp[]      @relation("AssignedFollowUps")
-  leadStageChanges          LeadStageHistory[]  @relation("LeadStageChanges")
-  leadActivities            LeadActivity[]      @relation("LeadActivities")
+  memberships                  DomainMember[]
+  workspaceMemberships         WorkspaceMember[]
+  assignedRooms                ChatRoom[]             @relation("AssignedAgent")
+  assignedBookings             Booking[]              @relation("AssignedBookingAgent")
+  sentMessages                 ChatMessage[]          @relation("AgentMessages")
+  updatedLeadQualifications    LeadQualification[]
+  assignedLeads                Lead[]                 @relation("AssignedLeads")
+  assignedFollowUps            LeadFollowUp[]         @relation("AssignedFollowUps")
+  leadStageChanges             LeadStageHistory[]     @relation("LeadStageChanges")
+  leadActivities               LeadActivity[]         @relation("LeadActivities")
+  createdReactivationCampaigns ReactivationCampaign[] @relation("CreatedReactivationCampaigns")
 }
 
 model Domain {
@@ -438,6 +439,8 @@ model Domain {
   webhookDeliveries       WebhookDelivery[]
   aiUsageEvents           AiUsageEvent[]
   leadNurtures            LeadNurture[]
+  reactivationCampaigns   ReactivationCampaign[]
+  reactivationTargets     ReactivationTarget[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -522,14 +525,16 @@ model FlowStep {
 }
 
 model Customer {
-  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId  String    @db.Uuid
-  email     String?
-  name      String?
-  phone     String?
-  consentAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId   String    @db.Uuid
+  email      String?
+  name       String?
+  phone      String?
+  consentAt  DateTime?
+  /// Asked not to receive marketing messages (replied STOP). Re-contact campaigns skip them.
+  optedOutAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   domain     Domain              @relation(fields: [domainId], references: [id], onDelete: Cascade)
   chatRooms  ChatRoom[]
@@ -873,6 +878,7 @@ model Lead {
   conversionEvents        LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
   nurture                 LeadNurture?
+  reactivationTargets     ReactivationTarget[]
 
   @@index([domainId, status])
   @@index([domainId, assignedToUserId])
@@ -1138,7 +1144,8 @@ model WhatsAppTemplate {
   createdAt         DateTime                 @default(now())
   updatedAt         DateTime                 @updatedAt
 
-  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  domain                Domain                 @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  reactivationCampaigns ReactivationCampaign[]
 
   @@unique([domainId, metaTemplateId])
   @@index([domainId, name, language])
@@ -1315,6 +1322,75 @@ model LeadNurture {
 
 /// One row per scheduled endpoint: when it last ran and whether it worked.
 /// Read by /api/health/ready and the admin page to spot a cron that stopped.
+enum ReactivationCampaignStatus {
+  DRAFT
+  RUNNING
+  PAUSED
+  COMPLETED
+}
+
+enum ReactivationTargetStatus {
+  QUEUED
+  SENT
+  REPLIED
+  INTERESTED
+  NOT_INTERESTED
+  OPTED_OUT
+  SKIPPED
+  FAILED
+}
+
+/// Re-contacting old leads on WhatsApp with an approved template, a few a
+/// day, so the AI agent (or the team) can find out who is still looking.
+model ReactivationCampaign {
+  id              String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId        String                     @db.Uuid
+  name            String
+  status          ReactivationCampaignStatus @default(DRAFT)
+  templateId      String?                    @db.Uuid
+  /// Where each template variable comes from: { "1": "first_name", "2": "company", "3": "text:Bahria Town" }
+  variables       Json                       @default("{}")
+  dailyLimit      Int                        @default(50)
+  createdByUserId String?                    @db.Uuid
+  startedAt       DateTime?
+  completedAt     DateTime?
+  lastSentAt      DateTime?
+  createdAt       DateTime                   @default(now())
+  updatedAt       DateTime                   @updatedAt
+
+  domain    Domain               @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  template  WhatsAppTemplate?    @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  createdBy User?                @relation("CreatedReactivationCampaigns", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  targets   ReactivationTarget[]
+
+  @@index([status])
+  @@index([domainId, createdAt])
+}
+
+model ReactivationTarget {
+  id         String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId   String                   @db.Uuid
+  campaignId String                   @db.Uuid
+  leadId     String                   @db.Uuid
+  status     ReactivationTargetStatus @default(QUEUED)
+  messageId  String?                  @db.Uuid
+  sentAt     DateTime?
+  repliedAt  DateTime?
+  outcomeAt  DateTime?
+  /// Why it was skipped or failed: OPTED_OUT, NO_PHONE, CONVERTED, ACTIVE_CHAT, SEND_FAILED:<code>...
+  reason     String?
+  createdAt  DateTime                 @default(now())
+  updatedAt  DateTime                 @updatedAt
+
+  domain   Domain               @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  campaign ReactivationCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  lead     Lead                 @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, leadId])
+  @@index([campaignId, status, createdAt])
+  @@index([domainId, leadId, status])
+}
+
 model CronRun {
   name           String    @id
   lastStartedAt  DateTime

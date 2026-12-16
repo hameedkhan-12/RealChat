@@ -11,6 +11,7 @@ import {
   KanbanSquare,
   LayoutDashboard,
   ListChecks,
+  RotateCcw,
   Settings,
   Target,
   Users,
@@ -49,6 +50,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Pipeline', href: '/pipeline', icon: KanbanSquare, description: 'Move leads through the stages of a sale.' },
       { label: 'Follow-ups', href: '/follow-ups', icon: ListChecks, description: 'Calls and messages your team has to make.' },
       { label: 'Appointments', href: '/appointments', icon: CalendarCheck, description: 'Site visits and meetings visitors have booked.' },
+      { label: 'Old leads', href: '/reactivation', icon: RotateCcw, description: 'Re-contact old leads on WhatsApp and find out who is still looking.' },
     ],
   },
   {
@@ -74,6 +76,7 @@ export const NAV_GROUPS: NavGroup[] = [
 const DETAIL_PAGES: { prefix: string; title: string; parent: string }[] = [
   { prefix: '/conversations/', title: 'Conversation', parent: '/conversations' },
   { prefix: '/leads/', title: 'Lead', parent: '/leads' },
+  { prefix: '/reactivation/', title: 'Campaign', parent: '/reactivation' },
 ]
 
 export type PageMeta = { group: string; title: string; description: string; parent?: { label: string; href: string } }

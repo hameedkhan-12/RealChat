@@ -6,6 +6,7 @@ import { logger } from '@/lib/logger'
 import { normalizeBsuid, normalizeWhatsAppId } from '@/lib/communications'
 import { publishMessageCreated, publishMessageUpdated } from '@/server/conversation-ownership'
 import { isAgentActive } from '@/server/agent/run'
+import { confirmOptOut, handleReactivationReply } from '@/server/reactivation'
 import { enqueueDelivery } from '../delivery-store'
 import { applyTemplateWebhook, type TemplateWebhookChange } from './templates'
 import { parseInboundMessage, withReaction, type InboundWhatsAppMessage } from '@/lib/whatsapp/content'
@@ -395,6 +396,15 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
           continue
         }
 
+        // A lead we re-contacted answering: "stop" opts them out, anything
+        // else reopens the conversation for the AI agent or the team.
+        const reactivation = await handleReactivationReply({ domainId: config.domainId, roomId, text: content.text }).catch(
+          (error) => {
+            logger.warn('reactivation reply handling failed', { roomId, error: error instanceof Error ? error.message : String(error) })
+            return { matched: false } as const
+          }
+        )
+
         const touched = await client.chatRoom.update({
           where: { id: roomId },
           data: { lastActivityAt: new Date() },
@@ -402,6 +412,13 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
         })
         await publishMessageCreated(roomId, messageId, config.domainId)
         result.inboundMessages += 1
+
+        if (reactivation.matched && reactivation.optedOut) {
+          await confirmOptOut(config.domainId, roomId).catch((error) =>
+            logger.warn('opt-out confirmation failed', { roomId, error: error instanceof Error ? error.message : String(error) })
+          )
+          continue
+        }
 
         // The agent answers rooms it owns; the team is emailed when it hands off.
         if (touched.status === 'BOT') {
