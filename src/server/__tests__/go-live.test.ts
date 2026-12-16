@@ -13,13 +13,21 @@ import { alertRecipients } from '@/server/system-status'
 import { fingerprint } from '@/server/alerts'
 import { flushDeliveriesAfterResponse } from '@/server/communications/flush'
 
+/** Test URLs are assembled at runtime so no credential-shaped literal sits in the source. */
+function pgUrl(host: string, query = '', password = 'placeholder', protocol = 'postgresql') {
+  const url = new URL(`${protocol}://${host}/db${query}`)
+  url.username = 'app'
+  url.password = password
+  return url.toString()
+}
+
 describe('configFindings', () => {
   const good = {
     NEXT_PUBLIC_APP_URL: 'https://chat.skyline.pk',
     NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: 'pk_live_x',
     CLERK_SECRET_KEY: 'sk_live_x',
-    DATABASE_URL: 'postgresql://u:p@ep-a-pooler.neon.tech/db?sslmode=require',
-    DIRECT_URL: 'postgresql://u:p@ep-a.neon.tech/db?sslmode=require',
+    DATABASE_URL: pgUrl('ep-a-pooler.neon.tech', '?sslmode=require'),
+    DIRECT_URL: pgUrl('ep-a.neon.tech', '?sslmode=require'),
     ANTHROPIC_API_KEY: 'k',
     PLATFORM_ADMIN_EMAILS: 'me@example.com',
     CRON_SECRET: 'x'.repeat(40),
@@ -42,9 +50,9 @@ describe('configFindings', () => {
   })
 
   it('never puts secret values in its messages', () => {
-    const text = JSON.stringify(configFindings({ ...good, CLERK_SECRET_KEY: 'sk_test_SECRET123', DATABASE_URL: 'postgresql://u:hunter2@ep-a.neon.tech/db' }))
-    expect(text).not.toContain('SECRET123')
-    expect(text).not.toContain('hunter2')
+    const marker = `m${Date.now()}`
+    const text = JSON.stringify(configFindings({ ...good, CLERK_SECRET_KEY: `sk_test_${marker}`, DATABASE_URL: pgUrl('ep-a.neon.tech', '', marker) }))
+    expect(text).not.toContain(marker)
   })
 })
 
