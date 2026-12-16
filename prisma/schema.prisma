@@ -182,6 +182,10 @@ enum LeadActivityType {
   FOLLOW_UP_CREATED
   FOLLOW_UP_COMPLETED
   FOLLOW_UP_CANCELLED
+  PAYMENT_PLAN_CREATED
+  PAYMENT_PLAN_VIEWED
+  PAYMENT_PLAN_VISIT_BOOKED
+  PAYMENT_PLAN_REVOKED
 }
 
 /**
@@ -376,6 +380,7 @@ model User {
   assignedFollowUps         LeadFollowUp[]      @relation("AssignedFollowUps")
   leadStageChanges          LeadStageHistory[]  @relation("LeadStageChanges")
   leadActivities            LeadActivity[]      @relation("LeadActivities")
+  createdPaymentPlans       PaymentPlan[]       @relation("CreatedPaymentPlans")
 }
 
 model Domain {
@@ -438,6 +443,7 @@ model Domain {
   webhookDeliveries       WebhookDelivery[]
   aiUsageEvents           AiUsageEvent[]
   leadNurtures            LeadNurture[]
+  paymentPlans            PaymentPlan[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -804,6 +810,7 @@ model RealEstateProject {
   chatRooms        ChatRoom[]
   leads            Lead[]
   conversionEvents LeadConversionEvent[]
+  paymentPlans     PaymentPlan[]
 
   @@unique([domainId, slug])
   @@index([domainId])
@@ -873,6 +880,7 @@ model Lead {
   conversionEvents        LeadConversionEvent[]
   communicationDeliveries CommunicationDelivery[]
   nurture                 LeadNurture?
+  paymentPlans            PaymentPlan[]
 
   @@index([domainId, status])
   @@index([domainId, assignedToUserId])
@@ -1315,6 +1323,50 @@ model LeadNurture {
 
 /// One row per scheduled endpoint: when it last ran and whether it worked.
 /// Read by /api/health/ready and the admin page to spot a cron that stopped.
+enum PaymentPlanStatus {
+  ACTIVE
+  REVOKED
+}
+
+/**
+ * A personal payment-plan page for one buyer, opened through an unguessable
+ * link (`token`). The buyer opening it is a buying signal, so views are
+ * counted here and logged on the lead (coalesced) without storing who or where.
+ */
+model PaymentPlan {
+  id              String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId        String            @db.Uuid
+  leadId          String            @db.Uuid
+  projectId       String?           @db.Uuid
+  createdByUserId String?           @db.Uuid
+  token           String            @unique
+  title           String
+  unitDetails     String?
+  currency        String            @default("PKR")
+  totalPrice      BigInt
+  /// [{ label, due, amount, count }], amounts in whole currency units.
+  installments    Json
+  note            String?
+  validUntil      DateTime?
+  status          PaymentPlanStatus @default(ACTIVE)
+  viewCount       Int               @default(0)
+  firstViewedAt   DateTime?
+  lastViewedAt    DateTime?
+  /// Last time a view was written to the lead's activity (views are coalesced).
+  viewLoggedAt    DateTime?
+  visitBookedAt   DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  domain    Domain             @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  lead      Lead               @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  project   RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdBy User?              @relation("CreatedPaymentPlans", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([domainId, leadId, createdAt])
+  @@index([domainId, lastViewedAt])
+}
+
 model CronRun {
   name           String    @id
   lastStartedAt  DateTime

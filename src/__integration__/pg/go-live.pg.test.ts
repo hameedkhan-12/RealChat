@@ -77,7 +77,7 @@ describe('go-live: schedules and readiness (real PostgreSQL)', () => {
     expect(status.status).toBe('degraded')
     const byKey = Object.fromEntries(status.checks.map((c) => [c.key, c]))
     expect(byKey.database!.level).toBe('ok')
-    expect(byKey.migrations).toMatchObject({ level: 'ok', detail: expect.stringContaining('cron_runs') })
+    expect(byKey.migrations).toMatchObject({ level: 'ok', detail: expect.stringMatching(/^Latest: \d{14}_\w+$/) })
     expect(byKey['cron:communications']).toMatchObject({ level: 'fail', detail: expect.stringContaining('Never ran') })
     expect(byKey.outbox).toMatchObject({ level: 'warn', detail: expect.stringContaining('1 waiting over 15 min (1 email') })
 

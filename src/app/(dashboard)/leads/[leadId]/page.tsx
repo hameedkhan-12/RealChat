@@ -1,6 +1,7 @@
 import { onGetCustomerAnswers } from '@/actions/conversation'
 import { onGetLeadDetail } from '@/actions/leads'
 import { onGetLeadCommunications } from '@/actions/communications'
+import { onGetPaymentPlanPanel } from '@/actions/payment-plans'
 import { CustomerPanel } from '@/components/dashboard/conversations/customer-panel'
 import { LeadDetailClient } from '@/components/dashboard/leads/lead-detail-client'
 import { notFound } from 'next/navigation'
@@ -13,10 +14,11 @@ type PageProps = {
 export default async function LeadDetailPage({ params }: PageProps) {
   const { leadId } = await params
 
-  const [detailRes, answersRes, communicationsRes] = await Promise.all([
+  const [detailRes, answersRes, communicationsRes, plansRes] = await Promise.all([
     onGetLeadDetail(leadId),
     onGetCustomerAnswers(leadId),
     onGetLeadCommunications(leadId),
+    onGetPaymentPlanPanel(leadId),
   ])
 
   if (!detailRes?.ok) notFound()
@@ -61,6 +63,7 @@ export default async function LeadDetailPage({ params }: PageProps) {
                 ? (communicationsRes.data as any)
                 : { deliveries: [], whatsapp: null }
             }
+            paymentPlans={plansRes?.ok ? plansRes.data : null}
           />
         </div>
         <div className="hidden w-80 shrink-0 overflow-hidden border-l xl:block">

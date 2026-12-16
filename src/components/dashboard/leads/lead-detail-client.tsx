@@ -19,6 +19,8 @@ import {
   type DeliveryRow,
   type NurtureState,
 } from '@/components/dashboard/communications/lead-communications'
+import { PaymentPlans } from '@/components/dashboard/leads/payment-plans'
+import type { PaymentPlanSummary } from '@/server/payment-plans'
 
 type FollowUp = {
   id: string
@@ -74,6 +76,11 @@ type Props = {
     whatsapp: { isActive: boolean } | null
     nurture?: NurtureState
   }
+  paymentPlans?: {
+    plans: PaymentPlanSummary[]
+    projects: Array<{ id: string; name: string; priceFrom: string | null }>
+    enabled: boolean
+  } | null
 }
 
 const ACTIVITY_LABELS: Record<string, string> = {
@@ -84,6 +91,10 @@ const ACTIVITY_LABELS: Record<string, string> = {
   FOLLOW_UP_CREATED: 'Follow-up created',
   FOLLOW_UP_COMPLETED: 'Follow-up completed',
   FOLLOW_UP_CANCELLED: 'Follow-up cancelled',
+  PAYMENT_PLAN_CREATED: 'Payment plan sent',
+  PAYMENT_PLAN_VIEWED: 'Payment plan opened',
+  PAYMENT_PLAN_VISIT_BOOKED: 'Visit booked from payment plan',
+  PAYMENT_PLAN_REVOKED: 'Payment plan withdrawn',
 }
 
 function formatDateTime(value: string | Date | null | undefined) {
@@ -107,6 +118,7 @@ export function LeadDetailClient({
   currentUserId,
   members,
   communications,
+  paymentPlans,
 }: Props) {
   const router = useRouter()
   const [status, setStatus] = useState(lead?.status ?? 'NEW')
@@ -404,6 +416,17 @@ export function LeadDetailClient({
         hasPhone={Boolean(customer.phone)}
         nurture={communications?.nurture ?? null}
       />
+
+      {paymentPlans && (
+        <PaymentPlans
+          leadId={lead.id}
+          customer={customer}
+          initialPlans={paymentPlans.plans}
+          projects={paymentPlans.projects}
+          defaultProjectId={lead.project?.id ?? null}
+          enabled={paymentPlans.enabled}
+        />
+      )}
 
       <section className="rounded border p-4">
         <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">Follow-ups</h2>
