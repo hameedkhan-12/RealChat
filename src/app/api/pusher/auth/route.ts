@@ -1,4 +1,5 @@
 import 'server-only'
+import { getSignedInClerk } from '@/lib/auth'
 import { NextResponse } from 'next/server'
 import { handle, readJson, HttpError } from '@/lib/http'
 import { rateLimit, getClientIp } from '@/lib/rate-limit'
@@ -7,7 +8,6 @@ import { getBearerToken } from '@/lib/session'
 import { z } from 'zod'
 import { getEnv } from '@/env'
 import { pusherAuthSignature } from '@/lib/pusher-server'
-import { currentUser } from '@clerk/nextjs/server'
 import { client } from '@/lib/prisma'
 
 async function readForm(req: Request, schema: z.ZodTypeAny): Promise<{ socketId: string; channelName: string }> {
@@ -62,7 +62,7 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
   }
 
   // Dashboard agent: Clerk identity + server-side tenant membership
-  const clerk = await currentUser()
+  const clerk = await getSignedInClerk()
   if (!clerk) throw new HttpError(401, 'UNAUTHORIZED')
   const user = await client.user.findUnique({ where: { clerkId: clerk.id } })
   if (!user) throw new HttpError(401, 'UNAUTHORIZED')

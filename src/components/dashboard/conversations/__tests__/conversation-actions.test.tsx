@@ -126,3 +126,51 @@ describe('ConversationActions', () => {
     await waitFor(() => expect(baseProps.onChanged).toHaveBeenCalled())
   })
 })
+
+describe('ConversationActions optimistic updates', () => {
+  afterEach(() => cleanup())
+
+  it('applies the expected state before the server answers', async () => {
+    let finish: (v: any) => void = () => {}
+    vi.mocked(onTakeoverConversation).mockReturnValue(new Promise((r) => (finish = r)) as any)
+    const onOptimistic = vi.fn()
+    const onChanged = vi.fn()
+    render(
+      <ConversationActions
+        conversationId="room-1"
+        currentUserId="agent-1"
+        role="AGENT"
+        status="WAITING_AGENT"
+        assignedToUserId={null}
+        onChanged={onChanged}
+        onOptimistic={onOptimistic}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /take over/i }))
+    expect(onOptimistic).toHaveBeenCalledWith({ status: 'LIVE', assignedToUserId: 'agent-1' })
+    expect(onChanged).not.toHaveBeenCalled()
+    finish({ ok: true, data: {} })
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  it('reconciles with the server after a failure so the optimistic state is undone', async () => {
+    vi.mocked(onReturnToBot).mockResolvedValue({ ok: false, error: 'NOT_CONVERSATION_OWNER' } as any)
+    const onOptimistic = vi.fn()
+    const onChanged = vi.fn()
+    render(
+      <ConversationActions
+        conversationId="room-1"
+        currentUserId="agent-1"
+        role="AGENT"
+        status="LIVE"
+        assignedToUserId="agent-1"
+        onChanged={onChanged}
+        onOptimistic={onOptimistic}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /return to bot/i }))
+    expect(onOptimistic).toHaveBeenCalledWith({ status: 'BOT', assignedToUserId: null })
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(screen.getByText(/only the assigned agent/i)).toBeTruthy()
+  })
+})

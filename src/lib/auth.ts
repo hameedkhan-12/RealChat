@@ -1,5 +1,7 @@
 import 'server-only'
-import { currentUser } from '@clerk/nextjs/server'
+import { cache } from 'react'
+import { unstable_rethrow } from 'next/navigation'
+import { auth, currentUser } from '@clerk/nextjs/server'
 import { client } from '@/lib/prisma'
 import { AuthError } from '@/lib/errors'
 
@@ -7,32 +9,78 @@ export { AuthError }
 export type MinRole = 'OWNER' | 'AGENT'
 const roleRank: Record<MinRole, number> = { AGENT: 1, OWNER: 2 }
 
-/** Returns the signed-in user. Creates the local User row on first sight. */
-export async function requireUser() {
-  const clerk = await currentUser()
-  if (!clerk) throw new AuthError('UNAUTHORIZED')
-  const email = clerk.primaryEmailAddress?.emailAddress ?? null
-  let user = await client.user.findUnique({ where: { clerkId: clerk.id } })
+/**
+ * The signed-in Clerk user id, read from the session token. `auth()` verifies
+ * the token locally, so this costs no network call, unlike `currentUser()`,
+ * which fetches the profile from Clerk's API on every call. Falls back to
+ * `currentUser()` where no session middleware ran (scripts, tests).
+ * Deduplicated per request.
+ */
+export const getClerkUserId = cache(async (): Promise<string | null> => {
+  try {
+    const { userId } = await auth()
+    if (userId) return userId
+  } catch (e) {
+    // Next's own signals (dynamic rendering bail-out and the like) must reach Next.
+    unstable_rethrow(e)
+    // Otherwise there is no request context (scripts, tests): fall through.
+  }
+  return (await currentUser())?.id ?? null
+})
+
+/** `{ id }` of the signed-in Clerk user without fetching the profile, or null. */
+export async function getSignedInClerk(): Promise<{ id: string } | null> {
+  const id = await getClerkUserId()
+  return id ? { id } : null
+}
+
+/**
+ * Returns the signed-in user. Creates the local User row on first sight and
+ * backfills a missing email; only those two cases fetch the Clerk profile.
+ * Deduplicated per request, so a page and the actions it calls share it.
+ */
+const emailBackfillTried = new Set<string>()
+
+export const requireUser = cache(async () => {
+  const clerkId = await getClerkUserId()
+  if (!clerkId) throw new AuthError('UNAUTHORIZED')
+  let user = await client.user.findUnique({ where: { clerkId } })
   if (!user) {
-    const fullname =
-      clerk.fullName ?? clerk.firstName ?? email ?? 'User'
+    const clerk = await currentUser()
+    if (!clerk || clerk.id !== clerkId) throw new AuthError('UNAUTHORIZED')
+    const email = clerk.primaryEmailAddress?.emailAddress ?? null
+    const fullname = clerk.fullName ?? clerk.firstName ?? email ?? 'User'
     try {
-      user = await client.user.create({
-        data: { clerkId: clerk.id, fullname, email, type: 'owner' },
-      })
+      user = await client.user.create({ data: { clerkId, fullname, email, type: 'owner' } })
     } catch {
-      user = await client.user.findUnique({ where: { clerkId: clerk.id } }) // lost a race
+      user = await client.user.findUnique({ where: { clerkId } }) // lost a race
     }
-  } else if (!user.email && email) {
-    // Backfill the reminder address for users created before P1.2.
-    try {
-      user = await client.user.update({ where: { id: user.id }, data: { email } })
-    } catch {
-      // A concurrent request may have written it first; the original row is fine.
+  } else if (!user.email && !emailBackfillTried.has(clerkId)) {
+    // Backfill the reminder address for users created before P1.2. Tried once
+    // per user per process, so a Clerk account without an email does not cost
+    // a profile fetch on every request.
+    if (emailBackfillTried.size > 10_000) emailBackfillTried.clear()
+    emailBackfillTried.add(clerkId)
+    const clerk = await currentUser().catch(() => null)
+    const email = clerk?.id === clerkId ? clerk.primaryEmailAddress?.emailAddress : undefined
+    if (email) {
+      try {
+        user = await client.user.update({ where: { id: user.id }, data: { email } })
+      } catch {
+        // A concurrent request may have written it first; the original row is fine.
+      }
     }
   }
   if (!user) throw new AuthError('UNAUTHORIZED')
-  return { clerk, user }
+  return { clerkId, user }
+})
+
+/** requireUser plus the verified primary email from Clerk, for checks that depend on it. */
+export async function requireUserWithEmail() {
+  const { user } = await requireUser()
+  const clerk = await currentUser()
+  if (!clerk) throw new AuthError('UNAUTHORIZED')
+  return { user, email: clerk.primaryEmailAddress?.emailAddress?.toLowerCase() ?? null }
 }
 
 export async function requireDomainAccess(domainId: string, minRole: MinRole = 'AGENT') {

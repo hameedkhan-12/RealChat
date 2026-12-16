@@ -9,6 +9,7 @@ import { LeadQualificationInputSchema, type LeadQualificationInput } from '@/lib
 import { z } from 'zod'
 import { getServiceWindow, sendAgentWhatsAppReaction } from '@/server/communications/whatsapp/whatsapp.service'
 import { AgentMessageBody, sendAgentMessage } from '@/server/conversations/agent-send'
+import { listChatRooms, type ChatRoomItem } from '@/server/conversations/inbox'
 import type { MessageContent } from '@/lib/whatsapp/content'
 import { templateNeeds } from '@/lib/whatsapp/templates'
 import { publishMessageUpdated } from '@/server/conversation-ownership'
@@ -32,25 +33,7 @@ export type ActionResult<T = unknown> =
 
 export type ChatRoomStatus = 'BOT' | 'WAITING_AGENT' | 'LIVE' | 'CLOSED'
 
-export type ChatRoomItem = {
-  id: string
-  status: string
-  createdAt: Date
-  lastActivityAt: Date | null
-  consentAt: Date | null
-  flowCompletedAt: Date | null
-  pageUrl: string | null
-  customer: {
-    id: string
-    email: string | null
-    name: string | null
-    phone: string | null
-  }
-  assignedToUserId: string | null
-  latestMessage: string | null
-  project: { id: string; name: string } | null
-  qualificationStatus: string | null
-}
+export type { ChatRoomItem } from '@/server/conversations/inbox'
 
 export const onRequestHandoff = async (roomId: string): Promise<ActionResult> => {
   const access = await requireResourceAccess('chatRoom', roomId)
@@ -278,87 +261,8 @@ export const onGetDomainChatRooms = async (
   limit = 20
 ): Promise<ActionResult<{ items: ChatRoomItem[]; nextCursor: string | null }>> => {
   await requireDomainAccess(domainId)
-
-  const parsedLimit = Math.min(Math.max(limit, 1), 50)
-
-  const where: any = { domainId }
-  if (filter) where.status = filter
-  if (search) {
-    where.customer = {
-      OR: [
-        { name: { contains: search, mode: 'insensitive' } },
-        { email: { contains: search, mode: 'insensitive' } },
-      ],
-    }
-  }
-
-  // Cursor-based pagination: (lastActivityAt DESC, id ASC) lexicographic predicate
-  if (cursor) {
-    const [lastActivityAt, id] = cursor.split('|')
-    where.OR = [
-      { lastActivityAt: { lt: new Date(lastActivityAt) } },
-      { lastActivityAt: new Date(lastActivityAt), id: { gt: id } },
-    ]
-  }
-
   try {
-    const rooms = await client.chatRoom.findMany({
-      where,
-      orderBy: [{ lastActivityAt: 'desc' }, { id: 'asc' }],
-      take: parsedLimit + 1,
-      select: {
-        id: true,
-        status: true,
-        createdAt: true,
-        lastActivityAt: true,
-        consentAt: true,
-        flowCompletedAt: true,
-        pageUrl: true,
-        assignedToUserId: true,
-        project: { select: { id: true, name: true } },
-        qualification: { select: { status: true } },
-        customer: {
-          select: {
-            id: true,
-            email: true,
-            name: true,
-            phone: true,
-          },
-        },
-        messages: {
-          select: { id: true, senderType: true, message: true, createdAt: true, seen: true },
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-        },
-      },
-    })
-
-    const hasMore = rooms.length > parsedLimit
-    const items = hasMore ? rooms.slice(0, parsedLimit) : rooms
-    const nextCursor = hasMore
-      ? `${items[parsedLimit - 1].lastActivityAt.toISOString()}|${items[parsedLimit - 1].id}`
-      : null
-
-    return {
-      ok: true,
-      data: {
-        items: items.map((r) => ({
-          id: r.id,
-          status: r.status,
-          createdAt: r.createdAt,
-          lastActivityAt: r.lastActivityAt,
-          consentAt: r.consentAt,
-          flowCompletedAt: r.flowCompletedAt,
-          pageUrl: r.pageUrl,
-          customer: r.customer,
-          assignedToUserId: r.assignedToUserId,
-          latestMessage: r.messages[0]?.message || null,
-          project: r.project,
-          qualificationStatus: r.qualification?.status ?? null,
-        })),
-        nextCursor,
-      },
-    }
+    return { ok: true, data: await listChatRooms({ domainId, status: filter, search, cursor, limit }) }
   } catch (error) {
     logger.error('onGetDomainChatRooms failed', { error: String(error), domainId })
     return { ok: false, error: 'Failed to load conversations', status: 500 }

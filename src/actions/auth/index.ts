@@ -1,9 +1,8 @@
 'use server'
 
 import { client } from '@/lib/prisma'
-import { currentUser } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
-import { requireUser } from '@/lib/auth'
+import { requireUser, getSignedInClerk } from '@/lib/auth'
 import { action } from '@/lib/action'
 import { onGetAllAccountDomains } from '../settings'
 
@@ -18,7 +17,7 @@ export const onCompleteUserRegistration = async (fullname?: string) => {
 }
 
 export const onLoginUser = async () => {
-  const user = await currentUser()
+  const user = await getSignedInClerk()
   if (!user) redirect('/auth/sign-in')
   try {
     const authenticated = await client.user.findUnique({

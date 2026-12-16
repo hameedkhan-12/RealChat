@@ -1,8 +1,7 @@
 'use server'
 
 import { client } from '@/lib/prisma'
-import { currentUser } from '@clerk/nextjs/server'
-import { requireDomainAccess, requireResourceAccess, requireUser } from '@/lib/auth'
+import { requireDomainAccess, requireResourceAccess, requireUser, getSignedInClerk } from '@/lib/auth'
 import { action } from '@/lib/action'
 import { logger } from '@/lib/logger'
 
@@ -171,9 +170,9 @@ export const onGetAllBookingsForCurrentUser = async () => {
 }
 
 export const getUserAppointments = async (): Promise<ActionResult> => {
+  const user = await getSignedInClerk()
+  if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
-    const user = await currentUser()
-    if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
     return {
       ok: true,
       data: await client.booking.count({

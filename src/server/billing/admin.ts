@@ -1,6 +1,6 @@
 import 'server-only'
 import { getEnv } from '@/env'
-import { requireUser } from '@/lib/auth'
+import { requireUserWithEmail } from '@/lib/auth'
 import { AuthError } from '@/lib/errors'
 
 export function isPlatformAdminEmail(email: string | null | undefined): boolean {
@@ -9,8 +9,8 @@ export function isPlatformAdminEmail(email: string | null | undefined): boolean 
 
 /** The signed-in user, when their verified Clerk email is listed in PLATFORM_ADMIN_EMAILS. */
 export async function requirePlatformAdmin() {
-  const { clerk, user } = await requireUser()
-  if (!isPlatformAdminEmail(clerk.primaryEmailAddress?.emailAddress)) throw new AuthError('FORBIDDEN')
+  const { user, email } = await requireUserWithEmail()
+  if (!isPlatformAdminEmail(email)) throw new AuthError('FORBIDDEN')
   return user
 }
 

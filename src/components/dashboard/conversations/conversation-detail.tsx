@@ -72,6 +72,12 @@ export function ConversationDetail({
     if (result?.ok) applyState(result.data)
   }, [conversation.id, applyState])
 
+  const applyOptimistic = useCallback((patch: { status: string; assignedToUserId: string | null }) => {
+    setStatus(patch.status)
+    setAssignedToUserId(patch.assignedToUserId)
+    if (patch.assignedToUserId === null) setAssignedAgent(null)
+  }, [])
+
   const handleActivity = useCallback((at: Date) => {
     setLastActivityAt(at)
   }, [])
@@ -97,6 +103,7 @@ export function ConversationDetail({
         currentUserId={currentUserId}
         role={role}
         onChanged={refreshState}
+        onOptimistic={applyOptimistic}
       />
       <ConversationRealtime
         key={conversation.id}

@@ -14,8 +14,14 @@ type Props = {
   assignedToUserId: string | null
   currentUserId: string
   role: 'OWNER' | 'AGENT'
-  /** Refetch authoritative state after a successful action. */
+  /** Refetch authoritative state after an action (runs in the background). */
   onChanged: () => void | Promise<void>
+  /**
+   * Apply the expected outcome before the server answers, so the buttons and
+   * composer switch instantly. A failed action calls `onChanged`, which puts
+   * the authoritative state back.
+   */
+  onOptimistic?: (patch: { status: string; assignedToUserId: string | null }) => void
 }
 
 type PendingAction = 'takeover' | 'close' | 'return' | null
@@ -45,34 +51,34 @@ export function ConversationActions({
   currentUserId,
   role,
   onChanged,
+  onOptimistic,
 }: Props) {
   const [pending, setPending] = useState<PendingAction>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const run = async (action: PendingAction, fn: () => Promise<any>) => {
+  const expected = (action: Exclude<PendingAction, null>) =>
+    action === 'takeover'
+      ? { status: 'LIVE', assignedToUserId: currentUserId }
+      : action === 'return'
+        ? { status: 'BOT', assignedToUserId: null }
+        : { status: 'CLOSED', assignedToUserId: null }
+
+  const run = async (action: Exclude<PendingAction, null>, fn: () => Promise<any>) => {
     if (pending) return
     setPending(action)
     setError(null)
+    onOptimistic?.(expected(action))
     try {
       const result = await fn()
-      if (result?.ok) {
-        await onChanged()
-      } else {
-        setError(messageForError(result?.error))
-        // The race/closed outcomes change the room's authoritative state;
-        // refresh so the UI hides actions that are no longer valid.
-        if (
-          result?.error === 'TAKEOVER_CONFLICT' ||
-          result?.error === 'CONVERSATION_CONFLICT' ||
-          result?.error === 'ROOM_CLOSED'
-        ) {
-          await onChanged()
-        }
-      }
+      if (!result?.ok) setError(messageForError(result?.error))
     } catch {
       setError('Action failed. Please try again.')
     } finally {
       setPending(null)
+      // Reconcile with the server either way: confirms a success (agent name,
+      // timestamps) and undoes the optimistic patch after a failure or a lost
+      // race. Not awaited, so the buttons are free again at once.
+      void onChanged()
     }
   }
 

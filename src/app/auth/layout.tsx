@@ -1,4 +1,4 @@
-import { currentUser } from '@clerk/nextjs/server'
+import { getSignedInClerk } from '@/lib/auth'
 import Image from 'next/image'
 import { redirect } from 'next/navigation'
 import React from 'react'
@@ -8,7 +8,7 @@ type Props = {
 }
 
 const Layout = async ({ children }: Props) => {
-  const user = await currentUser()
+  const user = await getSignedInClerk()
 
   if (user) redirect('/')
 
