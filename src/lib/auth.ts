@@ -92,7 +92,7 @@ export async function requireDomainAccess(domainId: string, minRole: MinRole = '
   return { user, membership }
 }
 
-type ResourceKind = 'chatRoom' | 'booking' | 'customer' | 'flowStep' | 'lead' | 'leadFollowUp'
+type ResourceKind = 'chatRoom' | 'booking' | 'customer' | 'flowStep' | 'lead' | 'leadFollowUp' | 'paymentPlan'
 
 async function domainIdOf(kind: ResourceKind, id: string): Promise<string | null> {
   const select = { domainId: true } as const
@@ -102,6 +102,7 @@ async function domainIdOf(kind: ResourceKind, id: string): Promise<string | null
     case 'customer': return (await client.customer.findUnique({ where: { id }, select }))?.domainId ?? null
     case 'flowStep': return (await client.flowStep.findUnique({ where: { id }, select }))?.domainId ?? null
     case 'lead': return (await client.lead.findUnique({ where: { id }, select }))?.domainId ?? null
+    case 'paymentPlan': return (await client.paymentPlan.findUnique({ where: { id }, select }))?.domainId ?? null
     case 'leadFollowUp': return (await client.leadFollowUp.findUnique({ where: { id }, select }))?.domainId ?? null
   }
 }

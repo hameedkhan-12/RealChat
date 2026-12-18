@@ -381,7 +381,10 @@ export async function createBookingAtomic(input: {
   domainId: string
   chatRoomId: string
   startsAt: Date
-  email: string
+  /** Required unless `customerId` names the buyer already (a payment-plan link). */
+  email?: string | null
+  /** Book for this existing customer instead of finding one by email. */
+  customerId?: string
   name: string
   phone?: string | null
   visitorTimezone?: string | null
@@ -413,9 +416,12 @@ export async function createBookingAtomic(input: {
       config: domainConfig,
     })
 
-    let customer = await tx.customer.findFirst({
-      where: { domainId: input.domainId, email: input.email },
-    })
+    let customer = input.customerId
+      ? await tx.customer.findFirst({ where: { id: input.customerId, domainId: input.domainId } })
+      : input.email
+        ? await tx.customer.findFirst({ where: { domainId: input.domainId, email: input.email } })
+        : null
+    if (!customer && !input.email) throw new HttpError(400, 'EMAIL_REQUIRED')
     if (!customer) {
       customer = await tx.customer.create({
         data: {
@@ -430,7 +436,7 @@ export async function createBookingAtomic(input: {
       data: {
         domainId: input.domainId,
         customerId: customer.id,
-        email: input.email,
+        email: input.email ?? customer.email ?? null,
         name: input.name,
         phone: input.phone ?? null,
         visitorTimezone: input.visitorTimezone ?? null,

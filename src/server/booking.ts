@@ -12,7 +12,9 @@ export type BookVisitInput = {
   roomId: string
   startsAt: Date
   name: string
-  email: string
+  /** Required unless `customerId` is given; without one the visitor gets no email. */
+  email?: string | null
+  customerId?: string
   phone?: string | null
   visitorTimezone?: string | null
 }
@@ -33,7 +35,8 @@ export async function bookVisit(input: BookVisitInput) {
       domainId: input.domainId,
       chatRoomId: input.roomId,
       startsAt: input.startsAt,
-      email: input.email,
+      email: input.email ?? null,
+      customerId: input.customerId,
       name: input.name,
       phone: input.phone ?? null,
       visitorTimezone: input.visitorTimezone ?? null,
@@ -51,7 +54,7 @@ export async function bookVisit(input: BookVisitInput) {
     bookingId: booking.id,
     domainName: domainConfig.name,
     customerName: input.name,
-    customerEmail: input.email,
+    customerEmail: input.email ?? customer.email ?? '',
     startsAt: input.startsAt,
     endsAt,
     manageUrl,
@@ -67,11 +70,12 @@ export async function bookVisit(input: BookVisitInput) {
       await sendMail({
         to: domainConfig.notificationEmails,
         subject: 'New booking confirmed',
-        text: `A new booking has been confirmed.\nCustomer: ${input.name || input.email}\nDate: ${startLabel} - ${endLabel}\nManage: ${manageUrl}`,
+        text: `A new booking has been confirmed.\nCustomer: ${input.name || input.email || input.phone || 'Visitor'}\nDate: ${startLabel} - ${endLabel}\nManage: ${manageUrl}`,
       })
     }
-    await sendMail({
-      to: input.email,
+    const visitorEmail = input.email ?? customer.email
+    if (visitorEmail) await sendMail({
+      to: visitorEmail,
       subject: `Appointment confirmed - ${domainConfig.name}`,
       text: `Hi ${input.name || ''},\n\nYour appointment with ${domainConfig.name} has been confirmed.\n\nDate: ${startLabel} - ${endLabel}\nManage your appointment: ${manageUrl}`,
       attachments: [{ filename: 'appointment.ics', content: ics, contentType: 'text/calendar' }],
