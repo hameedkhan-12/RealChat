@@ -114,7 +114,7 @@ async function processOne(tx: Db, id: string, now: Date): Promise<Outcome> {
           createdAt: true,
           roomId: true,
           customerId: true,
-          customer: { select: { email: true, phone: true } },
+          customer: { select: { email: true, phone: true, optedOutAt: true } },
         },
       },
       domain: {
@@ -147,6 +147,7 @@ async function processOne(tx: Db, id: string, now: Date): Promise<Outcome> {
   if (!domain.chatBot?.followUpsEnabled) return stop('disabled')
   if (!resolvePlan(domain.workspace, now).plan.features.followUps) return stop('plan')
   if (!(OPEN_STATUSES as readonly string[]).includes(lead.status)) return stop('progressed')
+  if (lead.customer.optedOutAt) return stop('opted_out')
   if (nurture.step >= delays.length) {
     await tx.leadNurture.update({ where: { id }, data: { status: 'COMPLETED', nextAt: null } })
     return 'completed'
