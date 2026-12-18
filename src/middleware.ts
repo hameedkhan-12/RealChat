@@ -7,6 +7,8 @@ const isPublicRoute = createRouteMatcher([
   '/api/widget(.*)', '/api/pusher/auth', '/api/cron(.*)', '/api/manage(.*)', '/manage(.*)',
   // Provider webhooks authenticate by signature, health checks by nothing.
   '/api/webhooks(.*)', '/api/health(.*)',
+  // A buyer's payment-plan page: the unguessable link is the key.
+  '/plan/(.*)', '/api/plan/(.*)',
 ])
 
 const KEY_RE = /^[0-9a-f]{32,64}$/i

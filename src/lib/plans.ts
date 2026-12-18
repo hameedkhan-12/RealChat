@@ -22,6 +22,7 @@ export type PlanFeatures = {
   aiAgent: boolean
   followUps: boolean
   crmWebhooks: boolean
+  paymentPlans: boolean
 }
 
 export type Plan = {
@@ -43,7 +44,7 @@ export const PLANS: Record<PlanTier, Plan> = {
     pricePkr: null,
     tagline: `Everything in Growth for ${TRIAL_DAYS} days.`,
     limits: { websites: 3, seats: 10, aiReplies: 1000, whatsappNumbers: 3 },
-    features: { aiAgent: true, followUps: true, crmWebhooks: true },
+    features: { aiAgent: true, followUps: true, crmWebhooks: true, paymentPlans: true },
   },
   STARTER: {
     tier: 'STARTER',
@@ -51,7 +52,7 @@ export const PLANS: Record<PlanTier, Plan> = {
     pricePkr: 9_999,
     tagline: 'One website and a small sales team.',
     limits: { websites: 1, seats: 3, aiReplies: 500, whatsappNumbers: 1 },
-    features: { aiAgent: true, followUps: false, crmWebhooks: false },
+    features: { aiAgent: true, followUps: false, crmWebhooks: false, paymentPlans: false },
   },
   GROWTH: {
     tier: 'GROWTH',
@@ -59,7 +60,7 @@ export const PLANS: Record<PlanTier, Plan> = {
     pricePkr: 24_999,
     tagline: 'Automatic follow-ups and CRM sync for a busy agency.',
     limits: { websites: 3, seats: 10, aiReplies: 3000, whatsappNumbers: 3 },
-    features: { aiAgent: true, followUps: true, crmWebhooks: true },
+    features: { aiAgent: true, followUps: true, crmWebhooks: true, paymentPlans: true },
   },
   AGENCY: {
     tier: 'AGENCY',
@@ -67,7 +68,7 @@ export const PLANS: Record<PlanTier, Plan> = {
     pricePkr: 59_999,
     tagline: 'Many projects, websites and numbers under one roof.',
     limits: { websites: 10, seats: 30, aiReplies: 10000, whatsappNumbers: 10 },
-    features: { aiAgent: true, followUps: true, crmWebhooks: true },
+    features: { aiAgent: true, followUps: true, crmWebhooks: true, paymentPlans: true },
   },
 }
 
@@ -85,7 +86,7 @@ export const LAPSED_PLAN: Plan = {
   pricePkr: null,
   tagline: 'Choose a plan to turn the AI agent and follow-ups back on.',
   limits: { websites: 0, seats: 0, aiReplies: 0, whatsappNumbers: 0 },
-  features: { aiAgent: false, followUps: false, crmWebhooks: false },
+  features: { aiAgent: false, followUps: false, crmWebhooks: false, paymentPlans: false },
 }
 
 export type LimitKey = keyof PlanLimits
@@ -102,6 +103,7 @@ export const FEATURE_LABELS: Record<FeatureKey, string> = {
   aiAgent: 'AI sales agent',
   followUps: 'Automatic follow-ups and visit reminders',
   crmWebhooks: 'CRM integration (webhooks)',
+  paymentPlans: 'Payment-plan links with open tracking',
 }
 
 export type PlanState = {

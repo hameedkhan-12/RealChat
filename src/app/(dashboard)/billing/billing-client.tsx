@@ -28,7 +28,7 @@ type Billing = {
 }
 
 const LIMIT_ORDER: LimitKey[] = ['aiReplies', 'websites', 'seats', 'whatsappNumbers']
-const FEATURE_ORDER: FeatureKey[] = ['aiAgent', 'followUps', 'crmWebhooks']
+const FEATURE_ORDER: FeatureKey[] = ['aiAgent', 'followUps', 'paymentPlans', 'crmWebhooks']
 const dateFmt = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 const num = (n: number) => n.toLocaleString('en-US')
 
