@@ -97,14 +97,12 @@ export function LeadCommunications({ leadId, deliveries, whatsappActive, hasPhon
   const whatsappEligible = whatsappActive && hasPhone
 
   return (
-    <section className="rounded border p-4">
+    <section className="rounded-xl border bg-card p-5 shadow-xs">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2 className="text-xs font-bold uppercase text-muted-foreground mb-1">
-            Communication history
-          </h2>
-          <p className="text-[11px] text-muted-foreground">
-            {leadId} · WhatsApp {whatsappEligible ? 'available' : 'not configured for this contact'}
+          <h2 className="mb-0.5 text-base font-semibold">Messages sent</h2>
+          <p className="text-xs text-muted-foreground">
+            Reminders and follow-ups sent automatically · WhatsApp {whatsappEligible ? 'available' : 'not set up for this buyer'}
           </p>
         </div>
       </div>
@@ -135,7 +133,7 @@ export function LeadCommunications({ leadId, deliveries, whatsappActive, hasPhon
       {message && <p className="mt-3 text-xs text-muted-foreground">{message}</p>}
 
       {rows.length === 0 ? (
-        <p className="mt-3 text-sm text-muted-foreground">No notifications recorded for this lead.</p>
+        <p className="mt-3 text-sm text-muted-foreground">Nothing has been sent automatically yet.</p>
       ) : (
         <ul className="mt-3 divide-y">
           {rows.map((row) => (

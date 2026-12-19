@@ -24,6 +24,8 @@ type Props = {
   flowCompletedAt: Date | null
   /** The website's timezone, for due times and dates. */
   timeZone: string
+  /** On the lead's own page the stage, follow-ups and plans sit in the main column. */
+  mode?: 'conversation' | 'lead'
 }
 
 const STAGE_TONE: Partial<Record<LeadStatus, string>> = {
@@ -51,7 +53,8 @@ function Section({ title, action, children }: { title: string; action?: { label:
 }
 
 /** The buyer beside the chat: who they are, where the deal stands and what to do next. */
-export function LeadPanel({ roomId, role, panel, project, qualification, questions, flowCompletedAt, timeZone }: Props) {
+export function LeadPanel({ roomId, role, panel, project, qualification, questions, flowCompletedAt, timeZone, mode = 'conversation' }: Props) {
+  const onLeadPage = mode === 'lead'
   const router = useRouter()
   const { customer } = panel
   const [stage, setStage] = useState<LeadStatus | null>((panel.lead?.status as LeadStatus) ?? null)
@@ -113,7 +116,7 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
               </div>
             </div>
           </div>
-          {panel.lead && (
+          {panel.lead && !onLeadPage && (
             <Link
               href={leadHref}
               className="mt-3 flex h-8 items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition-colors hover:bg-muted"
@@ -124,6 +127,7 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
         </div>
 
         {/* Deal */}
+        {!onLeadPage && (
         <Section title="Sales stage">
           {panel.lead && stage ? (
             <div className="space-y-2">
@@ -168,9 +172,11 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
           )}
           {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
         </Section>
+        )}
 
         {panel.lead && (
           <>
+            {!onLeadPage && (
             <Section title="Next follow-up" action={{ label: 'Add', href: `${leadHref}#follow-ups` }}>
               {panel.nextFollowUp ? (
                 <div className="flex items-start gap-2 text-sm">
@@ -191,6 +197,7 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
                 <p className="text-xs text-muted-foreground">Nothing planned.</p>
               )}
             </Section>
+            )}
 
             <Section title="Units" action={{ label: 'Hold a unit', href: project ? `/projects/${project.id}/units` : '/projects' }}>
               {panel.units.length > 0 ? (
@@ -219,6 +226,7 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
               )}
             </Section>
 
+            {!onLeadPage && (
             <Section title="Payment plans" action={{ label: 'New plan', href: `${leadHref}#payment-plans` }}>
               {panel.plans.length > 0 ? (
                 <ul className="space-y-2">
@@ -244,6 +252,7 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
                 <p className="text-xs text-muted-foreground">No plan sent yet.</p>
               )}
             </Section>
+            )}
           </>
         )}
 
@@ -272,7 +281,7 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
         </details>
 
         {panel.otherConversations.length > 0 && (
-          <Section title="Other conversations">
+          <Section title={onLeadPage ? 'Earlier conversations' : 'Other conversations'}>
             <ul className="space-y-1">
               {panel.otherConversations.map((r) => {
                 const Icon = r.channel === 'WHATSAPP' ? MessageCircle : Globe

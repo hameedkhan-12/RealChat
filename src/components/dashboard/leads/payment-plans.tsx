@@ -114,9 +114,9 @@ export function PaymentPlans({
   }
 
   return (
-    <section id="payment-plans" className="scroll-mt-4 rounded border p-4">
+    <section id="payment-plans" className="scroll-mt-4 rounded-xl border bg-card p-5 shadow-xs">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-xs font-bold uppercase text-muted-foreground">Payment plans</h2>
+        <h2 className="text-base font-semibold">Payment plans</h2>
         <Button size="sm" variant="outline" onClick={() => setOpen(true)} disabled={!enabled} title={enabled ? undefined : planErrorText('PLAN_FEATURE') ?? undefined}>
           <Plus className="size-4" /> New payment plan
         </Button>

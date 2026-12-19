@@ -25,6 +25,8 @@ import {
   ensureLeadForRoomStandalone,
 } from '@/server/leads'
 import { enqueueBusinessNotifications } from '@/server/communications/communication.service'
+import { listLeads } from '@/server/leads/list'
+import { parseLeadFilters, type LeadListPage } from '@/lib/leads-list'
 
 export type ActionResult<T = unknown> =
   | { ok: true; data: T }
@@ -727,5 +729,14 @@ export const onCancelLeadFollowUp = async (followUpId: string): Promise<ActionRe
       role: access.membership.role,
     })
     return { followUp: result.followUp, changed: result.changed }
+  })
+}
+
+/** More rows of the leads page. Filters arrive as the page's query string and are re-parsed here. */
+export const onGetLeadsPage = async (domainId: string, query: string, offset: number): Promise<ActionResult<LeadListPage>> => {
+  return action(async () => {
+    const access = await requireDomainAccess(domainId)
+    const filters = parseLeadFilters(Object.fromEntries(new URLSearchParams(query.slice(0, 500))))
+    return listLeads(domainId, access.user.id, filters, Math.min(Math.max(0, Math.trunc(offset) || 0), 10_000))
   })
 }
