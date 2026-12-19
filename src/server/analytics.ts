@@ -129,7 +129,7 @@ function rate(converted: number, captured: number): number {
  * PostgreSQL would reinterpret the column in the session timezone. Casting an
  * explicit UTC ISO string keeps comparisons timezone-independent.
  */
-function utcTimestamp(date: Date) {
+export function utcTimestamp(date: Date) {
   return Prisma.sql`${date.toISOString()}::timestamp`
 }
 

@@ -49,8 +49,9 @@ export function AppShell({ websites, current, initialCollapsed, planNotice = nul
   return (
     <WebsiteProvider value={{ websites, current }}>
       <TooltipProvider delayDuration={150}>
-        <div className="flex h-dvh w-full overflow-hidden bg-muted/40 text-foreground dark:bg-background">
+        <div data-print-root className="flex h-dvh w-full overflow-hidden bg-muted/40 text-foreground dark:bg-background">
           <aside
+            data-print-hide
             className={cn(
               'hidden shrink-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 ease-out lg:block',
               collapsed ? 'w-[72px]' : 'w-64'
@@ -67,8 +68,12 @@ export function AppShell({ websites, current, initialCollapsed, planNotice = nul
           </Sheet>
 
           <div className="flex min-w-0 flex-1 flex-col">
-            <PlanBanner notice={planNotice} />
-            <Topbar onOpenMenu={() => setMobileOpen(true)} />
+            <div data-print-hide className="shrink-0">
+              <PlanBanner notice={planNotice} />
+            </div>
+            <div data-print-hide className="shrink-0">
+              <Topbar onOpenMenu={() => setMobileOpen(true)} />
+            </div>
             <main className="flex min-h-0 flex-1 flex-col">{children}</main>
           </div>
         </div>

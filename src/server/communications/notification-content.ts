@@ -26,6 +26,8 @@ import {
   buildVisitReminderWhatsAppParameters,
 } from './templates/follow-ups'
 import { buildDigestData } from '@/server/follow-ups/digest'
+import { buildWeeklyReportEmail } from './templates/weekly-report'
+import { weeklyReportFor } from '@/server/reports/weekly'
 import { formatVisitTime } from '@/server/follow-ups/time'
 
 type DeliverySource = {
@@ -146,6 +148,19 @@ export async function renderNotification(
     return delivery.channel === 'EMAIL'
       ? { channel: 'EMAIL', content: buildVisitReminderEmail({ ...base, when, reminder: metadata.reminder ?? '24h' }) }
       : whatsapp('VISIT_REMINDER', buildVisitReminderWhatsAppParameters({ ...base, when }))
+  }
+  if (delivery.eventType === 'WEEKLY_REPORT') {
+    if (delivery.channel !== 'EMAIL' || !metadata.from || !metadata.to) return null
+    const report = await weeklyReportFor(delivery.domainId, company.timezone, { from: metadata.from, to: metadata.to })
+    const base = company.dashboardBaseUrl.replace(/\/$/, '')
+    return {
+      channel: 'EMAIL',
+      content: buildWeeklyReportEmail({
+        companyName: company.name,
+        report,
+        reportUrl: `${base}/reports?period=custom&from=${metadata.from}&to=${metadata.to}&domain=${delivery.domainId}`,
+      }),
+    }
   }
   if (delivery.eventType === 'DAILY_DIGEST') {
     if (delivery.channel !== 'EMAIL') return null

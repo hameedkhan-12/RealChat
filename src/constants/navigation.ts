@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Settings,
   Target,
+  TrendingUp,
   Users,
   type LucideIcon,
 } from 'lucide-react'
@@ -40,6 +41,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, description: 'What needs you today, and how your website chat is doing.' },
       { label: 'Inbox', href: '/conversations', icon: Inbox, description: 'Every visitor conversation, from the widget and WhatsApp.' },
+      { label: 'Sales report', href: '/reports', icon: TrendingUp, description: 'What your team and the AI did for sales, compared with the period before.' },
       { label: 'Analytics', href: '/analytics', icon: BarChart3, description: 'Where leads come from and how they convert.' },
     ],
   },
