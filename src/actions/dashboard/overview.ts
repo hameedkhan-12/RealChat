@@ -3,6 +3,8 @@
 import { client } from '@/lib/prisma'
 import { getSignedInClerk } from '@/lib/auth'
 import { logger } from '@/lib/logger'
+import { buildTrends, localDayKeys, type DashboardTrends } from '@/lib/dashboard-trends'
+import { loadDashboardTrends, loadTodayAgenda, type TodayAgenda } from '@/server/dashboard-trends'
 import type { ActionResult } from './index'
 
 /* ============ DASHBOARD OVERVIEW ============ */
@@ -27,6 +29,9 @@ export type DashboardOverview = {
   }[]
   /** Pending follow-ups assigned to the current user whose due time has passed. */
   overdueFollowUps: number
+  /** Daily counts for the last 30 days, in the timezone most of the user's websites use. */
+  trends: DashboardTrends
+  today: TodayAgenda
 }
 
 const EMPTY_OVERVIEW: DashboardOverview = {
@@ -34,6 +39,17 @@ const EMPTY_OVERVIEW: DashboardOverview = {
   recentConversations: [],
   upcomingBookings: [],
   overdueFollowUps: 0,
+  trends: buildTrends([], localDayKeys(new Date(), 'UTC'), 'UTC'),
+  today: { visits: [], visitsCount: 0, holdsEnding: [], holdsCount: 0, newLeads: [], newLeadsCount: 0 },
+}
+
+/** The timezone most of these websites use; ties go to the first listed. */
+function mainTimezone(zones: string[]): string {
+  const counts = new Map<string, number>()
+  for (const z of zones) counts.set(z, (counts.get(z) ?? 0) + 1)
+  let best = zones[0] ?? 'UTC'
+  for (const [zone, count] of counts) if (count > (counts.get(best) ?? 0)) best = zone
+  return best
 }
 
 /**
@@ -50,13 +66,15 @@ export const getDashboardOverview = async (): Promise<ActionResult<DashboardOver
 
     const memberships = await client.domainMember.findMany({
       where: { userId: dbUser.id },
-      select: { domainId: true },
+      select: { domainId: true, domain: { select: { timezone: true } } },
+      orderBy: { createdAt: 'asc' },
     })
     const domainIds = memberships.map((m) => m.domainId)
     if (domainIds.length === 0) return { ok: true, data: EMPTY_OVERVIEW }
 
     const now = new Date()
-    const [leadGroups, rooms, bookings, overdueFollowUps] = await Promise.all([
+    const timezone = mainTimezone(memberships.map((m) => m.domain.timezone))
+    const [leadGroups, rooms, bookings, overdueFollowUps, trends, today] = await Promise.all([
       client.lead.groupBy({
         by: ['status'],
         where: { domainId: { in: domainIds } },
@@ -94,6 +112,8 @@ export const getDashboardOverview = async (): Promise<ActionResult<DashboardOver
           dueAt: { lt: now },
         },
       }),
+      loadDashboardTrends(domainIds, timezone, now),
+      loadTodayAgenda(domainIds, timezone, now),
     ])
 
     const leadsByStatus: Record<string, number> = {}
@@ -119,6 +139,8 @@ export const getDashboardOverview = async (): Promise<ActionResult<DashboardOver
           timezone: b.domain.timezone,
         })),
         overdueFollowUps,
+        trends,
+        today,
       },
     }
   } catch (error) {

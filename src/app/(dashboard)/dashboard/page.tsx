@@ -1,7 +1,7 @@
-import { getUserAppointments } from '@/actions/appointment'
-import { getUserClients, getUserConversationStats } from '@/actions/dashboard'
+import { getUserConversationStats } from '@/actions/dashboard'
 import { getDashboardOverview } from '@/actions/dashboard/overview'
 import { onGetAllAccountDomains } from '@/actions/settings'
+import { ActivityChart } from '@/components/dashboard/activity-chart'
 import { AttentionBanner, type AttentionItem } from '@/components/dashboard/attention-banner'
 import { ConversationBreakdown } from '@/components/dashboard/conversation-breakdown'
 import { Greeting } from '@/components/dashboard/greeting'
@@ -9,6 +9,9 @@ import { LeadsSnapshot } from '@/components/dashboard/leads-snapshot'
 import { QuickActions } from '@/components/dashboard/quick-actions'
 import { RecentConversations } from '@/components/dashboard/recent-conversations'
 import { StatCard } from '@/components/dashboard/stat-card'
+import { TodayPanel } from '@/components/dashboard/today-panel'
+import { TrendTile } from '@/components/dashboard/trend-tile'
+import { weekTrend } from '@/lib/dashboard-trends'
 import { UpcomingBookings } from '@/components/dashboard/upcoming-bookings'
 import { PageContainer } from '@/components/shell/page'
 import { SetupChecklist } from '@/components/dashboard/setup-checklist'
@@ -25,8 +28,8 @@ import React from 'react'
 import {
   FiActivity,
   FiAlertCircle,
+  FiAward,
   FiCalendar,
-  FiCheckCircle,
   FiClock,
   FiCode,
   FiHeadphones,
@@ -52,10 +55,8 @@ async function ownerSetup(domains: { id: string; name: string }[]) {
 }
 
 const Page = async ({ searchParams }: { searchParams: Promise<{ welcome?: string }> }) => {
-  const [user, clientsRes, bookingsRes, statsRes, overviewRes, account] = await Promise.all([
+  const [user, statsRes, overviewRes, account] = await Promise.all([
     currentUser(),
-    getUserClients(),
-    getUserAppointments(),
     getUserConversationStats(),
     getDashboardOverview(),
     onGetAllAccountDomains(),
@@ -63,14 +64,13 @@ const Page = async ({ searchParams }: { searchParams: Promise<{ welcome?: string
   const websiteCount = account?.domains?.length ?? 0
   const [setup, sp] = await Promise.all([ownerSetup(account?.domains ?? []).catch(() => null), searchParams])
 
-  const clients = clientsRes?.ok ? (clientsRes.data as number) : 0
-  const bookings = bookingsRes?.ok ? (bookingsRes.data as number) : 0
   const stats: ConversationStats | null = statsRes?.ok ? (statsRes.data as ConversationStats) : null
   const overview = overviewRes.ok ? overviewRes.data : null
   const loadFailed = !statsRes?.ok || !overviewRes.ok
 
   const waiting = stats?.waitingAgent ?? 0
   const overdue = overview?.overdueFollowUps ?? 0
+  const trends = overview?.trends ?? null
 
   const attention: AttentionItem[] = []
   if (waiting > 0) {
@@ -124,34 +124,39 @@ const Page = async ({ searchParams }: { searchParams: Promise<{ welcome?: string
 
           <AttentionBanner items={attention} />
 
-          {/* Headline numbers, grouped by the job they belong to */}
-          <section aria-labelledby="kpi-conversations" className="space-y-3">
-            <h2 id="kpi-conversations" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</h2>
+          {/* Right now: states someone should act on */}
+          <section aria-labelledby="kpi-now" className="space-y-3">
+            <h2 id="kpi-now" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Right now</h2>
             <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
               <StatCard title="Waiting for an agent" value={waiting} icon={FiHeadphones} tone="amber" href="/conversations?status=WAITING_AGENT" highlight={waiting > 0} />
               <StatCard title="Live with an agent" value={stats?.live ?? 0} icon={FiActivity} tone="green" href="/conversations?status=LIVE" />
               <StatCard title="Assigned to me" value={stats?.assignedToMe ?? 0} icon={FiUserCheck} tone="blue" href="/conversations" />
-              <StatCard title="All conversations" value={stats?.total ?? 0} icon={FiMessageSquare} tone="neutral" href="/conversations" />
+              <StatCard title="Overdue follow-ups" value={overdue} icon={FiClock} tone={overdue > 0 ? 'rose' : 'neutral'} href="/follow-ups" />
             </div>
           </section>
 
-          <section aria-labelledby="kpi-sales" className="space-y-3">
-            <h2 id="kpi-sales" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Sales</h2>
-            <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-              <StatCard title="Leads" value={clients} icon={FiUsers} tone="violet" href="/leads" />
-              <StatCard title="Appointments" value={bookings} icon={FiCalendar} tone="violet" href="/appointments" />
-              <StatCard title="Overdue follow-ups" value={overdue} icon={FiClock} tone={overdue > 0 ? 'rose' : 'neutral'} href="/follow-ups" />
-              <StatCard title="Closed conversations" value={stats?.closed ?? 0} icon={FiCheckCircle} tone="neutral" href="/conversations?status=CLOSED" />
-            </div>
-          </section>
+          {/* This week against the week before */}
+          {trends && (
+            <section aria-labelledby="kpi-week" className="space-y-3">
+              <h2 id="kpi-week" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Last 7 days</h2>
+              <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+                <TrendTile title="Conversations" trend={weekTrend(trends.series.conversations)} icon={FiMessageSquare} tone="neutral" href="/conversations" />
+                <TrendTile title="New leads" trend={weekTrend(trends.series.leads)} icon={FiUsers} tone="violet" href="/pipeline" />
+                <TrendTile title="Visits booked" trend={weekTrend(trends.series.visits)} icon={FiCalendar} tone="blue" href="/appointments" />
+                <TrendTile title="Sales won" trend={weekTrend(trends.series.won)} icon={FiAward} tone="green" href="/pipeline" />
+              </div>
+            </section>
+          )}
 
           {/* Detail panels */}
           <div className="grid gap-6 lg:grid-cols-3">
             <div className="space-y-6 lg:col-span-2">
-              <ConversationBreakdown stats={stats} />
+              {trends && <ActivityChart trends={trends} />}
               <RecentConversations items={overview?.recentConversations ?? []} />
+              <ConversationBreakdown stats={stats} />
             </div>
             <div className="space-y-6">
+              {overview && <TodayPanel today={overview.today} />}
               <QuickActions />
               <UpcomingBookings items={overview?.upcomingBookings ?? []} />
               <LeadsSnapshot byStatus={overview?.leadsByStatus ?? {}} />
