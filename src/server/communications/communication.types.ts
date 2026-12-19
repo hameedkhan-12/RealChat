@@ -41,6 +41,9 @@ export type DeliveryMetadata = {
   reminder?: '24h' | '1h'
   /** Daily summary date in the office timezone, YYYY-MM-DD. */
   date?: string
+  /** Weekly report period in the office timezone, YYYY-MM-DD, both days included. */
+  from?: string
+  to?: string
 }
 
 export type NotificationEvent = {

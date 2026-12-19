@@ -11,6 +11,7 @@ import { processWebhookDeliveries, type WebhookProcessResult } from '@/server/we
 import { runLeadNurture, type NurtureRunResult } from '@/server/follow-ups/nurture'
 import { runVisitMessages, type VisitRunResult } from '@/server/follow-ups/visits'
 import { queueDailyDigests } from '@/server/follow-ups/digest'
+import { queueWeeklyReports } from '@/server/reports/weekly'
 import { runReactivation, type ReactivationRunResult } from '@/server/reactivation'
 
 async function runCommunications(req: Request) {
@@ -43,11 +44,12 @@ async function communications() {
   const visits = await step<VisitRunResult | null>('visit messages', () => runVisitMessages({ now }), null)
   const reactivation = await step<ReactivationRunResult | null>('old lead re-contact', () => runReactivation({ now }), null)
   const digests = await step('daily digest', () => queueDailyDigests({ now }), 0)
+  const weeklyReports = await step('weekly report', () => queueWeeklyReports({ now }), 0)
   const email = await step('email delivery worker', () => processPendingDeliveries({ channel: 'EMAIL', now }), empty)
   const whatsapp = await step('whatsapp delivery worker', () => processPendingDeliveries({ channel: 'WHATSAPP', now }), empty)
   const webhooks = await step<WebhookProcessResult>('webhook delivery worker', () => processWebhookDeliveries({ now }), empty)
 
-  return { ok: failedSteps.length === 0, failedSteps, remindersQueued, nurture, visits, reactivation, digests, email, whatsapp, webhooks }
+  return { ok: failedSteps.length === 0, failedSteps, remindersQueued, nurture, visits, reactivation, digests, weeklyReports, email, whatsapp, webhooks }
 }
 
 // Vercel Cron issues GET; POST is kept for manual/automation callers.

@@ -292,3 +292,19 @@ img {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
 }
+
+/* Printing a page (the sales report's "Print or PDF"): drop the app chrome and
+   let the content flow over as many pages as it needs. */
+@media print {
+  [data-print-hide] {
+    display: none !important;
+  }
+  [data-print-root] {
+    height: auto !important;
+    overflow: visible !important;
+    background: transparent !important;
+  }
+  @page {
+    margin: 12mm;
+  }
+}
