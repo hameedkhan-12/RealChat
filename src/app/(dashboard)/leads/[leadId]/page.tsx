@@ -3,6 +3,9 @@ import { onGetLeadDetail } from '@/actions/leads'
 import { onGetLeadCommunications } from '@/actions/communications'
 import { onGetPaymentPlanPanel } from '@/actions/payment-plans'
 import { CustomerPanel } from '@/components/dashboard/conversations/customer-panel'
+import { LeadPanel } from '@/components/dashboard/conversations/lead-panel'
+import { loadConversationLeadPanel } from '@/server/conversations/lead-panel'
+import { client } from '@/lib/prisma'
 import { LeadDetailClient } from '@/components/dashboard/leads/lead-detail-client'
 import { notFound } from 'next/navigation'
 import React from 'react'
@@ -38,6 +41,13 @@ export default async function LeadDetailPage({ params }: PageProps) {
     rooms.find((r: any) => r.flowCompletedAt)?.flowCompletedAt ??
     null
 
+  // The side panel is the inbox's, built around the lead's latest conversation.
+  const roomMeta = latestRoom?.id
+    ? await client.chatRoom.findUnique({ where: { id: latestRoom.id }, select: { domainId: true, domain: { select: { timezone: true } } } })
+    : null
+  const timeZone = roomMeta?.domain.timezone ?? 'UTC'
+  const panel = roomMeta ? await loadConversationLeadPanel(latestRoom.id, roomMeta.domainId) : null
+
   const customer = {
     id: detail.customer.id,
     email: detail.customer.email,
@@ -64,18 +74,34 @@ export default async function LeadDetailPage({ params }: PageProps) {
                 : { deliveries: [], whatsapp: null }
             }
             paymentPlans={plansRes?.ok ? plansRes.data : null}
+            timeZone={timeZone}
           />
         </div>
-        <div className="hidden w-80 shrink-0 overflow-hidden border-l xl:block">
-          <CustomerPanel
-            customer={customer}
-            questions={questions}
-            flowCompletedAt={flowCompletedAt}
-            roomId={latestRoom?.id}
-            project={latestRoom?.project ?? null}
-            qualification={latestRoom?.qualification ?? null}
-            canEditQualification={Boolean(latestRoom?.id)}
-          />
+        <div className="hidden w-[320px] shrink-0 overflow-hidden border-l xl:block">
+          {panel ? (
+            <LeadPanel
+              key={latestRoom.id}
+              mode="lead"
+              roomId={latestRoom.id}
+              role={detail.role}
+              panel={panel}
+              project={latestRoom.project ?? null}
+              qualification={latestRoom.qualification ?? null}
+              questions={questions}
+              flowCompletedAt={flowCompletedAt}
+              timeZone={timeZone}
+            />
+          ) : (
+            <CustomerPanel
+              customer={customer}
+              questions={questions}
+              flowCompletedAt={flowCompletedAt}
+              roomId={latestRoom?.id}
+              project={latestRoom?.project ?? null}
+              qualification={latestRoom?.qualification ?? null}
+              canEditQualification={Boolean(latestRoom?.id)}
+            />
+          )}
         </div>
     </div>
   )

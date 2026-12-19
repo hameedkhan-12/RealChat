@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { client } from '@/lib/prisma'
 import { listChatRooms } from '@/server/conversations/inbox'
-import { uid, seedDomain, seedCustomer, seedRoom, cleanup } from './seed'
+import { uid, seedDomain, seedCustomer, seedRoom, seedUser, seedLead, cleanup } from './seed'
 
 vi.mock('@clerk/nextjs/server', () => ({ currentUser: vi.fn(() => Promise.resolve(null)) }))
 
@@ -65,5 +65,27 @@ describe('inbox list (real PostgreSQL)', () => {
     // A malformed cursor is ignored, not a 500.
     const junk = await listChatRooms({ domainId: domain.id, cursor: 'not-a-cursor' })
     expect(junk.items).toHaveLength(5)
+  })
+
+  it('tells the row its channel, unread buyer messages, lead stage and agent', async () => {
+    const domain = await seedDomain()
+    const agent = await seedUser({ fullname: 'Asma Tariq' })
+    const customer = await seedCustomer({ domainId: domain.id, name: 'Sana' })
+    const room = await seedRoom({ id: uid(), domainId: domain.id, customerId: customer.id, status: 'LIVE' })
+    await client.chatRoom.update({ where: { id: room.id }, data: { channel: 'WHATSAPP', assignedToUserId: agent.id } })
+    await seedLead({ domainId: domain.id, customerId: customer.id, roomId: room.id, status: 'NEGOTIATION' })
+    await client.chatMessage.createMany({
+      data: [
+        { chatRoomId: room.id, message: 'read already', senderType: 'VISITOR', seen: true },
+        { chatRoomId: room.id, message: 'new one', senderType: 'VISITOR', seen: false },
+        { chatRoomId: room.id, message: 'another', senderType: 'VISITOR', seen: false },
+        { chatRoomId: room.id, message: 'our reply', senderType: 'AGENT', seen: false },
+      ],
+    })
+    const quiet = await seedRoom({ id: uid(), domainId: domain.id, customerId: customer.id, status: 'BOT' })
+
+    const byId = new Map((await listChatRooms({ domainId: domain.id })).items.map((r) => [r.id, r]))
+    expect(byId.get(room.id)).toMatchObject({ channel: 'WHATSAPP', unread: 2, leadStatus: 'NEGOTIATION', assigneeName: 'Asma Tariq' })
+    expect(byId.get(quiet.id)).toMatchObject({ channel: 'WIDGET', unread: 0, leadStatus: null, assigneeName: null })
   })
 })

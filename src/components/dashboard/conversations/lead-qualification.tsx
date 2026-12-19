@@ -31,12 +31,12 @@ type Props = {
 
 const STATUSES = ['NEW', 'IN_PROGRESS', 'QUALIFIED', 'CONTACTED', 'CLOSED']
 
-const STATUS_STYLES: Record<string, string> = {
-  NEW: 'bg-gray-100 text-gray-700',
-  IN_PROGRESS: 'bg-blue-100 text-blue-700',
-  QUALIFIED: 'bg-emerald-100 text-emerald-700',
-  CONTACTED: 'bg-amber-100 text-amber-700',
-  CLOSED: 'bg-neutral-200 text-neutral-700',
+const STATUS_LABELS: Record<string, string> = {
+  NEW: 'Not reviewed',
+  IN_PROGRESS: 'In progress',
+  QUALIFIED: 'Qualified',
+  CONTACTED: 'Contacted',
+  CLOSED: 'Closed',
 }
 
 export function LeadQualification({ roomId, project, qualification, canEdit }: Props) {
@@ -50,6 +50,7 @@ export function LeadQualification({ roomId, project, qualification, canEdit }: P
     notes: qualification?.notes ?? '',
   })
   const [saving, setSaving] = useState(false)
+  const [editing, setEditing] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
 
   const save = async () => {
@@ -65,8 +66,10 @@ export function LeadQualification({ roomId, project, qualification, canEdit }: P
       status: form.status as any,
       notes: form.notes || null,
     })
-    if (res?.ok) setMessage('Qualification saved.')
-    else setMessage((res as any)?.error || 'Could not save qualification.')
+    if (res?.ok) {
+      setMessage('Saved.')
+      setEditing(false)
+    } else setMessage((res as any)?.error || 'Could not save qualification.')
     setSaving(false)
   }
 
@@ -81,92 +84,77 @@ export function LeadQualification({ roomId, project, qualification, canEdit }: P
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-xs font-bold text-muted-foreground uppercase">Lead Summary</h3>
-        <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${STATUS_STYLES[form.status] || ''}`}>
-          {form.status}
-        </span>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-muted-foreground">Buyer requirements</h3>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => setEditing((v) => !v)}
+            aria-expanded={editing}
+            className="text-xs font-medium text-primary hover:underline"
+          >
+            {editing ? 'Cancel' : 'Edit'}
+          </button>
+        )}
       </div>
 
-      <div className="space-y-1.5 mb-3">
-        {summary.map((item) => (
-          <div key={item.label} className="flex justify-between gap-2 text-xs">
-            <span className="text-muted-foreground">{item.label}</span>
-            <span className="font-medium text-right">{item.value || '—'}</span>
-          </div>
-        ))}
-      </div>
-
-      {canEdit ? (
-        <div className="space-y-2 border-t pt-3">
+      {!editing ? (
+        <dl className="space-y-1.5">
+          {summary.map((item) => (
+            <div key={item.label} className="flex justify-between gap-3 text-xs">
+              <dt className="text-muted-foreground">{item.label}</dt>
+              <dd className={item.value ? 'text-right font-medium' : 'text-right text-muted-foreground/60'}>{item.value || 'Not given'}</dd>
+            </div>
+          ))}
+          {form.notes && <p className="rounded-md bg-muted/60 p-2 text-xs text-muted-foreground">{form.notes}</p>}
+          {message && <p className="text-[11px] text-emerald-700 dark:text-emerald-400">{message}</p>}
+        </dl>
+      ) : (
+        <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
-            <LabeledInput
-              label="Property / unit type"
-              value={form.propertyType}
-              onChange={(v) => setForm({ ...form, propertyType: v })}
-            />
-            <LabeledInput
-              label="Budget"
-              value={form.budget}
-              onChange={(v) => setForm({ ...form, budget: v })}
-            />
-            <LabeledInput
-              label="Purpose"
-              value={form.purpose}
-              onChange={(v) => setForm({ ...form, purpose: v })}
-            />
-            <LabeledInput
-              label="Timeline"
-              value={form.timeline}
-              onChange={(v) => setForm({ ...form, timeline: v })}
-            />
-            <LabeledInput
-              label="Contact preference"
-              value={form.contactPreference}
-              onChange={(v) => setForm({ ...form, contactPreference: v })}
-            />
+            <LabeledInput label="Property / unit type" value={form.propertyType} onChange={(v) => setForm({ ...form, propertyType: v })} />
+            <LabeledInput label="Budget" value={form.budget} onChange={(v) => setForm({ ...form, budget: v })} />
+            <LabeledInput label="Purpose" value={form.purpose} onChange={(v) => setForm({ ...form, purpose: v })} />
+            <LabeledInput label="Timeline" value={form.timeline} onChange={(v) => setForm({ ...form, timeline: v })} />
+            <LabeledInput label="Contact preference" value={form.contactPreference} onChange={(v) => setForm({ ...form, contactPreference: v })} />
             <div className="flex flex-col gap-1">
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">Status</label>
+              <label className="text-[11px] text-muted-foreground" htmlFor={`q-status-${roomId}`}>Review</label>
               <select
+                id={`q-status-${roomId}`}
                 value={form.status}
                 onChange={(e) => setForm({ ...form, status: e.target.value })}
-                className="w-full dark:bg-black dark:text-white px-2 py-1 rounded border text-xs"
+                className="h-8 w-full rounded-md border bg-background px-2 text-xs"
               >
                 {STATUSES.map((status) => (
-                  <option key={status} value={status}>{status}</option>
+                  <option key={status} value={status}>{STATUS_LABELS[status] ?? status}</option>
                 ))}
               </select>
             </div>
           </div>
           <div className="flex flex-col gap-1">
-            <label className="text-[10px] font-bold text-muted-foreground uppercase">Notes</label>
+            <label className="text-[11px] text-muted-foreground" htmlFor={`q-notes-${roomId}`}>Notes</label>
             <textarea
+              id={`q-notes-${roomId}`}
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
               rows={2}
-              className="w-full px-2 py-1 rounded border text-xs"
+              className="w-full rounded-md border bg-background px-2 py-1 text-xs"
               maxLength={2000}
             />
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={save}
               disabled={saving}
-              className="px-3 py-1.5 rounded bg-blue-600 text-white text-xs hover:bg-blue-700 disabled:opacity-50"
+              className="h-8 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             >
-              {saving ? 'Saving…' : 'Save qualification'}
+              {saving ? 'Saving…' : 'Save'}
             </button>
-            {message && <span className="text-[10px] text-muted-foreground">{message}</span>}
+            {message && <span className="text-[11px] text-muted-foreground">{message}</span>}
           </div>
-          <p className="text-[10px] text-muted-foreground">
-            These edits update the structured lead projection only. Original questionnaire
-            answers below are never overwritten.
-          </p>
+          <p className="text-[11px] text-muted-foreground">The buyer&apos;s original questionnaire answers are kept as they were.</p>
         </div>
-      ) : (
-        <p className="text-[10px] text-muted-foreground border-t pt-3">
-          Only owners and agents in this domain can edit the qualification.
-        </p>
       )}
     </div>
   )
@@ -182,14 +170,14 @@ function LabeledInput({
   onChange: (value: string) => void
 }) {
   return (
-    <div className="flex flex-col gap-1">
-      <label className="text-[10px] font-bold text-muted-foreground uppercase">{label}</label>
+    <label className="flex flex-col gap-1">
+      <span className="text-[11px] text-muted-foreground">{label}</span>
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full px-2 py-1 rounded border text-xs"
+        className="h-8 w-full rounded-md border bg-background px-2 text-xs"
         maxLength={120}
       />
-    </div>
+    </label>
   )
 }

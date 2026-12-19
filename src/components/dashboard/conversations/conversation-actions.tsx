@@ -84,9 +84,7 @@ export function ConversationActions({
 
   if (status === 'CLOSED') {
     return (
-      <div className="px-4 py-2 border-b text-xs text-muted-foreground bg-muted/30">
-        This conversation is closed.
-      </div>
+      <span className="text-xs text-muted-foreground">This conversation is closed.</span>
     )
   }
 
@@ -97,16 +95,14 @@ export function ConversationActions({
 
   if (!canTakeOver && !canManageLive) {
     return (
-      <div className="px-4 py-2 border-b text-xs text-muted-foreground bg-muted/30">
-        {status === 'LIVE'
-          ? 'This conversation is owned by another agent.'
-          : 'No ownership actions are available.'}
-      </div>
+      <span className="text-xs text-muted-foreground">
+        {status === 'LIVE' ? 'This conversation is owned by another agent.' : 'No actions available.'}
+      </span>
     )
   }
 
   return (
-    <div className="px-4 py-2 border-b flex items-center gap-2 flex-wrap bg-muted/30">
+    <div className="flex flex-wrap items-center justify-end gap-2">
       {canTakeOver && (
         <Button
           type="button"
@@ -127,7 +123,7 @@ export function ConversationActions({
             disabled={pending !== null}
             onClick={() => void run('return', () => onReturnToBot(conversationId))}
           >
-            {pending === 'return' ? 'Returning…' : 'Return to bot'}
+            {pending === 'return' ? 'Handing back…' : 'Hand back to AI'}
           </Button>
           <Button
             type="button"
@@ -136,18 +132,18 @@ export function ConversationActions({
             disabled={pending !== null}
             onClick={() => void run('close', () => onCloseConversation(conversationId))}
           >
-            {pending === 'close' ? 'Closing…' : 'Close conversation'}
+            {pending === 'close' ? 'Closing…' : 'Close'}
           </Button>
         </>
       )}
 
       {status === 'LIVE' && !isAssignedToMe && canOverride && (
-        <span className="text-[10px] text-muted-foreground">
-          Owner override — another agent is assigned.
+        <span className="w-full text-right text-[11px] text-muted-foreground">
+          Owner override: another agent is assigned.
         </span>
       )}
 
-      {error && <span className="text-xs text-destructive">{error}</span>}
+      {error && <span className="w-full text-right text-xs text-destructive">{error}</span>}
     </div>
   )
 }

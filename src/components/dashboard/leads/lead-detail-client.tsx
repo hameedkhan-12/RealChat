@@ -13,7 +13,31 @@ import {
   onCancelLeadFollowUp,
   onGetLeadActivity,
 } from '@/actions/leads'
+import type { LeadStatus } from '@prisma/client'
+import {
+  ArrowRightLeft,
+  BadgeCheck,
+  CalendarCheck,
+  CalendarClock,
+  Check,
+  Circle,
+  Eye,
+  FileText,
+  Home,
+  MessageCircle,
+  MessagesSquare,
+  Phone,
+  Plus,
+  StickyNote,
+  UserPlus,
+  UserRound,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import { LEAD_STAGE_LABELS, allowedLeadTransitions } from '@/lib/lead-stages'
+import { STAGE_CHIP, STAGE_SHORT } from '@/lib/leads-list'
+import { dueText, shortDate } from '@/lib/chat-time'
+import { cn } from '@/lib/utils'
 import {
   LeadCommunications,
   type DeliveryRow,
@@ -76,6 +100,8 @@ type Props = {
     whatsapp: { isActive: boolean } | null
     nurture?: NurtureState
   }
+  /** The website's timezone, for dates. */
+  timeZone: string
   paymentPlans?: {
     plans: PaymentPlanSummary[]
     projects: Array<{ id: string; name: string; priceFrom: string | null }>
@@ -95,12 +121,34 @@ const ACTIVITY_LABELS: Record<string, string> = {
   PAYMENT_PLAN_VIEWED: 'Payment plan opened',
   PAYMENT_PLAN_VISIT_BOOKED: 'Visit booked from payment plan',
   PAYMENT_PLAN_REVOKED: 'Payment plan withdrawn',
+  UNIT_HELD: 'Unit put on hold',
+  UNIT_SOLD: 'Unit sold',
 }
 
-function formatDateTime(value: string | Date | null | undefined) {
-  if (!value) return '—'
-  const d = new Date(value)
-  return isNaN(d.getTime()) ? '—' : d.toLocaleString()
+const ACTIVITY_ICONS: Record<string, LucideIcon> = {
+  LEAD_CREATED: UserPlus,
+  STATUS_CHANGED: ArrowRightLeft,
+  ASSIGNED: UserRound,
+  NOTE_ADDED: StickyNote,
+  FOLLOW_UP_CREATED: CalendarClock,
+  FOLLOW_UP_COMPLETED: Check,
+  FOLLOW_UP_CANCELLED: X,
+  PAYMENT_PLAN_CREATED: FileText,
+  PAYMENT_PLAN_VIEWED: Eye,
+  PAYMENT_PLAN_VISIT_BOOKED: CalendarCheck,
+  PAYMENT_PLAN_REVOKED: X,
+  UNIT_HELD: Home,
+  UNIT_SOLD: BadgeCheck,
+}
+
+const stageName = (s: unknown) => (typeof s === 'string' ? (LEAD_STAGE_LABELS[s as keyof typeof LEAD_STAGE_LABELS] ?? s) : '')
+
+/** "Moved from New to Contacted", or the plain label. */
+function activityTitle(a: Activity): string {
+  if (a.type === 'STATUS_CHANGED' && a.metadata?.toStatus) {
+    return a.metadata.fromStatus ? `Moved from ${stageName(a.metadata.fromStatus)} to ${stageName(a.metadata.toStatus)}` : `Moved to ${stageName(a.metadata.toStatus)}`
+  }
+  return ACTIVITY_LABELS[a.type] ?? a.type.replaceAll('_', ' ').toLowerCase()
 }
 
 function isoForInput(value: string | Date | null | undefined) {
@@ -119,6 +167,7 @@ export function LeadDetailClient({
   members,
   communications,
   paymentPlans,
+  timeZone,
 }: Props) {
   const router = useRouter()
   const [status, setStatus] = useState(lead?.status ?? 'NEW')
@@ -129,6 +178,7 @@ export function LeadDetailClient({
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const [capturing, setCapturing] = useState(false)
+  const [adding, setAdding] = useState(false)
   const [form, setForm] = useState({
     title: '',
     description: '',
@@ -241,6 +291,7 @@ export function LeadDetailClient({
     if (res?.ok) {
       setFollowUps((prev) => [...prev, res.data as any])
       setForm((prev) => ({ ...prev, title: '', description: '', dueAt: isoForInput(null) }))
+      setAdding(false)
       await refreshActivity()
     } else {
       setError((res as any)?.error || 'Could not create follow-up.')
@@ -276,146 +327,279 @@ export function LeadDetailClient({
     setBusy(null)
   }
 
+  const ownerName = members.find((m) => m.userId === assignee)?.fullname ?? null
+  const name = customer.name || customer.email || customer.phone || 'Lead'
+  const phoneDigits = customer.phone?.replace(/\D/g, '') ?? ''
+  const pending = followUps.filter((f) => f.status === 'PENDING').sort((a, b) => +new Date(a.dueAt) - +new Date(b.dueAt))
+  const done = followUps.filter((f) => f.status !== 'PENDING')
+  const now = new Date()
+  const card = 'rounded-xl border bg-card p-5 shadow-xs'
+  const button = 'inline-flex h-9 items-center gap-1.5 rounded-lg border bg-card px-3 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-50'
+
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold">{customer.name || customer.email || 'Lead'}</h1>
-          <p className="text-sm text-muted-foreground">
-            {customer.email || '—'} · {customer.phone || '—'}
-          </p>
-        </div>
-        <Link
-          href={`/conversations/${lead.room.id}`}
-          className="px-3 py-2 text-sm rounded border hover:bg-muted"
-        >
-          Open conversation
-        </Link>
-      </div>
-
-      {error && (
-        <div className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
-          {error}
-        </div>
-      )}
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <section className="rounded border p-4">
-          <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">Overview</h2>
-          <dl className="space-y-2 text-sm">
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted-foreground">Current stage</dt>
-              <dd className="font-medium">{LEAD_STAGE_LABELS[status as keyof typeof LEAD_STAGE_LABELS] ?? status}</dd>
+    <div className="mx-auto max-w-5xl space-y-5 p-4 md:p-6">
+      {/* Who, where the deal stands, and how to reach them */}
+      <header className={card}>
+        <div className="flex flex-wrap items-start gap-4">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-base font-semibold text-primary">
+            {name.split(/[\s@]+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('')}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-xl font-semibold tracking-tight">{name}</h1>
+              <span className={cn('rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset', STAGE_CHIP[status as LeadStatus])}>
+                {STAGE_SHORT[status as LeadStatus] ?? status}
+              </span>
             </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted-foreground">Project</dt>
-              <dd className="font-medium">{lead.project?.name || '—'}</dd>
-            </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted-foreground">Sales owner</dt>
-              <dd className="font-medium">
-                {members.find((m) => m.userId === assignee)?.fullname ||
-                  (assignee === currentUserId ? 'You' : assignee ? 'Assigned' : 'Unassigned')}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted-foreground">Captured</dt>
-              <dd>{formatDateTime(lead.createdAt)}</dd>
-            </div>
-            {lead.convertedAt && (
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">Converted</dt>
-                <dd>{formatDateTime(lead.convertedAt)}</dd>
-              </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {[customer.phone, customer.email].filter(Boolean).join(' · ') || 'No phone or email yet'}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground" suppressHydrationWarning>
+              {lead.project ? `${lead.project.name} · ` : ''}Lead since {shortDate(lead.createdAt, timeZone)}
+              {lead.convertedAt ? ` · Won ${shortDate(lead.convertedAt, timeZone)}` : ''}
+              {lead.lostReason ? ` · Lost: ${lead.lostReason}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {customer.phone && (
+              <a href={`tel:${customer.phone}`} className={button}>
+                <Phone className="size-4" aria-hidden /> Call
+              </a>
             )}
-            {lead.lostReason && (
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">Lost reason</dt>
-                <dd>{lead.lostReason}</dd>
-              </div>
+            {phoneDigits.length >= 10 && (
+              <a href={`https://wa.me/${phoneDigits}`} target="_blank" rel="noopener noreferrer" className={button}>
+                <MessageCircle className="size-4" aria-hidden /> WhatsApp
+              </a>
             )}
-          </dl>
+            <Link href={`/conversations/${lead.room.id}`} className={cn(button, 'border-primary bg-primary text-primary-foreground hover:bg-primary/90')}>
+              <MessagesSquare className="size-4" aria-hidden /> Open chat
+            </Link>
+          </div>
+        </div>
 
-          {targets.length > 0 && (
-            <div className="mt-4 flex flex-wrap gap-2">
-              {targets.map((to) => (
-                <button
-                  key={to}
-                  onClick={() => move(to)}
-                  disabled={busy === 'status'}
-                  className={`px-2.5 py-1.5 text-xs rounded border disabled:opacity-50 ${
-                    to === 'LOST'
-                      ? 'bg-red-50 text-red-700 hover:bg-red-100'
-                      : to === 'CONVERTED'
-                        ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                        : 'hover:bg-muted'
-                  }`}
-                >
-                  Move to {LEAD_STAGE_LABELS[to as keyof typeof LEAD_STAGE_LABELS] ?? to}
-                </button>
-              ))}
+        <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-2">
+          <label className="flex items-center justify-between gap-3 text-sm">
+            <span className="text-muted-foreground">Stage</span>
+            {targets.length > 0 ? (
+              <select
+                value=""
+                onChange={(e) => e.target.value && void move(e.target.value)}
+                disabled={busy === 'status'}
+                className="h-9 min-w-44 rounded-lg border bg-background px-2.5 text-sm disabled:opacity-50"
+              >
+                <option value="">Move to…</option>
+                {targets.map((to) => (
+                  <option key={to} value={to}>
+                    {LEAD_STAGE_LABELS[to as keyof typeof LEAD_STAGE_LABELS] ?? to}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="font-medium">{LEAD_STAGE_LABELS[status as keyof typeof LEAD_STAGE_LABELS] ?? status}</span>
+            )}
+          </label>
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <span className="text-muted-foreground">Owner</span>
+            {role === 'OWNER' ? (
+              <select
+                aria-label="Owner"
+                value={assignee ?? ''}
+                onChange={(e) => assign(e.target.value || null)}
+                disabled={busy === 'assign'}
+                className="h-9 min-w-44 rounded-lg border bg-background px-2.5 text-sm disabled:opacity-50"
+              >
+                <option value="">Unassigned</option>
+                {members.map((m) => (
+                  <option key={m.userId} value={m.userId}>
+                    {m.fullname}
+                    {m.userId === currentUserId ? ' (you)' : ''}
+                  </option>
+                ))}
+              </select>
+            ) : assignee === currentUserId ? (
+              <button onClick={() => assign(null)} disabled={busy === 'assign'} className={button}>
+                You · release
+              </button>
+            ) : assignee ? (
+              <span className="font-medium">{ownerName ?? 'Another agent'}</span>
+            ) : (
+              <button onClick={() => assign(currentUserId)} disabled={busy === 'assign'} className={button}>
+                Assign to me
+              </button>
+            )}
+          </div>
+        </div>
+        {error && <p className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+      </header>
+
+      {/* Follow-ups: what happens next */}
+      <section id="follow-ups" className={cn(card, 'scroll-mt-4')}>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">Follow-ups</h2>
+          <button type="button" onClick={() => setAdding((v) => !v)} aria-expanded={adding} className={button}>
+            {adding ? 'Cancel' : (
+              <>
+                <Plus className="size-4" aria-hidden /> Add follow-up
+              </>
+            )}
+          </button>
+        </div>
+
+        {adding && (
+          <div className="mb-4 grid gap-2 rounded-lg bg-muted/50 p-3 md:grid-cols-2">
+            <input
+              value={form.title}
+              onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+              placeholder="What to do, e.g. Call about Tower B price"
+              aria-label="Follow-up title"
+              autoFocus
+              className="h-9 rounded-lg border bg-background px-3 text-sm md:col-span-2"
+            />
+            <input
+              type="datetime-local"
+              aria-label="Due"
+              value={form.dueAt}
+              onChange={(e) => setForm((p) => ({ ...p, dueAt: e.target.value }))}
+              className="h-9 rounded-lg border bg-background px-3 text-sm"
+            />
+            {role === 'OWNER' ? (
+              <select
+                aria-label="Assigned to"
+                value={form.assignedToUserId}
+                onChange={(e) => setForm((p) => ({ ...p, assignedToUserId: e.target.value }))}
+                className="h-9 rounded-lg border bg-background px-3 text-sm"
+              >
+                {members.map((m) => (
+                  <option key={m.userId} value={m.userId}>
+                    {m.fullname}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="flex h-9 items-center rounded-lg border bg-background px-3 text-sm text-muted-foreground">Assigned to you</div>
+            )}
+            <textarea
+              value={form.description}
+              onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
+              placeholder="Details (optional)"
+              aria-label="Details"
+              rows={2}
+              className="rounded-lg border bg-background px-3 py-2 text-sm md:col-span-2"
+            />
+            <div className="md:col-span-2">
+              <button
+                onClick={createFollowUp}
+                disabled={busy === 'followup' || !form.title.trim()}
+                className="h-9 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {busy === 'followup' ? 'Saving…' : 'Schedule follow-up'}
+              </button>
             </div>
-          )}
-        </section>
+          </div>
+        )}
 
-        <section className="rounded border p-4">
-          <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">
-            Assignment
-          </h2>
-          {role === 'OWNER' ? (
-            <select
-              value={assignee ?? ''}
-              onChange={(e) => assign(e.target.value || null)}
-              disabled={busy === 'assign'}
-              className="w-full rounded border bg-background px-3 py-2 text-sm disabled:opacity-50"
-            >
-              <option value="">Unassigned</option>
-              {members.map((m) => (
-                <option key={m.userId} value={m.userId}>
-                  {m.fullname} ({m.role})
-                </option>
+        {pending.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Nothing planned. Add a follow-up so this buyer isn&apos;t forgotten.</p>
+        ) : (
+          <ul className="divide-y">
+            {pending.map((f) => {
+              const overdue = new Date(f.dueAt) < now
+              return (
+                <li key={f.id} className="flex flex-wrap items-center gap-3 py-2.5">
+                  <CalendarClock className={cn('size-4 shrink-0', overdue ? 'text-rose-600 dark:text-rose-400' : 'text-muted-foreground')} aria-hidden />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">{f.title}</p>
+                    <p className={cn('text-xs', overdue ? 'font-medium text-rose-700 dark:text-rose-400' : 'text-muted-foreground')} suppressHydrationWarning>
+                      {overdue ? 'Overdue · ' : ''}
+                      {dueText(f.dueAt, now, timeZone)} · {f.assignedTo?.fullname || 'Unassigned'}
+                    </p>
+                    {f.description && <p className="mt-0.5 text-xs text-muted-foreground">{f.description}</p>}
+                  </div>
+                  {canComplete(f) && (
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={() => completeFollowUp(f.id)}
+                        disabled={busy === f.id}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Check className="size-3.5" aria-hidden /> Done
+                      </button>
+                      <button
+                        onClick={() => cancelFollowUp(f.id)}
+                        disabled={busy === f.id}
+                        className="h-8 rounded-lg border px-2.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {done.length > 0 && (
+          <details className="mt-2 text-sm">
+            <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">
+              {done.length} finished or cancelled
+            </summary>
+            <ul className="mt-2 space-y-1.5">
+              {done.map((f) => (
+                <li key={f.id} className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Check className="size-3.5" aria-hidden />
+                  <span className={cn('flex-1', f.status === 'CANCELLED' && 'line-through')}>{f.title}</span>
+                  <span suppressHydrationWarning>{shortDate(f.completedAt ?? f.dueAt, timeZone)}</span>
+                </li>
               ))}
-            </select>
-          ) : (
-            <div className="flex items-center gap-2">
-              {assignee === currentUserId ? (
-                <button
-                  onClick={() => assign(null)}
-                  disabled={busy === 'assign'}
-                  className="px-3 py-2 text-sm rounded border hover:bg-muted disabled:opacity-50"
-                >
-                  Release my assignment
-                </button>
-              ) : (
-                <button
-                  onClick={() => assign(currentUserId)}
-                  disabled={busy === 'assign' || Boolean(assignee)}
-                  className="px-3 py-2 text-sm rounded border hover:bg-muted disabled:opacity-50"
-                >
-                  Assign to me
-                </button>
-              )}
-              {assignee && assignee !== currentUserId && (
-                <span className="text-xs text-muted-foreground">
-                  Owned by another agent
-                </span>
-              )}
-            </div>
-          )}
-          <p className="mt-2 text-[11px] text-muted-foreground">
-            Sales ownership is separate from live conversation ownership; use the conversation page
-            for takeover and handoff.
-          </p>
-        </section>
-      </div>
+            </ul>
+          </details>
+        )}
+      </section>
 
-      <LeadCommunications
-        leadId={lead.id}
-        deliveries={communications?.deliveries ?? []}
-        whatsappActive={Boolean(communications?.whatsapp?.isActive)}
-        hasPhone={Boolean(customer.phone)}
-        nurture={communications?.nurture ?? null}
-      />
+      {/* Notes and everything that happened */}
+      <section className={card}>
+        <h2 className="mb-3 text-base font-semibold">Activity</h2>
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-start">
+          <textarea
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            rows={2}
+            aria-label="Internal note"
+            placeholder="Add a note for your team. The buyer and the AI never see it."
+            className="min-h-[60px] flex-1 rounded-lg border bg-background px-3 py-2 text-sm"
+          />
+          <button onClick={addNote} disabled={busy === 'note' || !note.trim()} className={cn(button, 'sm:self-stretch')}>
+            {busy === 'note' ? 'Saving…' : 'Add note'}
+          </button>
+        </div>
+        {activities.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No activity yet.</p>
+        ) : (
+          <ol className="relative space-y-4 before:absolute before:inset-y-1 before:left-[11px] before:w-px before:bg-border">
+            {activities.map((a) => {
+              const Icon = ACTIVITY_ICONS[a.type] ?? Circle
+              return (
+                <li key={a.id} className="relative flex gap-3">
+                  <span className={cn('relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full ring-4 ring-card', a.type === 'NOTE_ADDED' ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-muted text-muted-foreground')}>
+                    <Icon className="size-3.5" aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1 pb-0.5">
+                    <p className="text-sm">
+                      <span className="font-medium">{activityTitle(a)}</span>
+                    </p>
+                    {a.note && (
+                      <p className={cn('mt-1 text-sm', a.type === 'NOTE_ADDED' ? 'whitespace-pre-wrap rounded-lg bg-muted/60 px-3 py-2' : 'text-muted-foreground')}>{a.note}</p>
+                    )}
+                    <p className="mt-0.5 text-xs text-muted-foreground" suppressHydrationWarning>
+                      {a.actor?.fullname || 'System'} · {dueText(a.createdAt, now, timeZone)}
+                    </p>
+                  </div>
+                </li>
+              )
+            })}
+          </ol>
+        )}
+      </section>
 
       {paymentPlans && (
         <PaymentPlans
@@ -428,140 +612,13 @@ export function LeadDetailClient({
         />
       )}
 
-      <section className="rounded border p-4">
-        <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">Follow-ups</h2>
-
-        <div className="grid gap-2 md:grid-cols-2 mb-4">
-          <input
-            value={form.title}
-            onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
-            placeholder="Task title (e.g. Call customer)"
-            className="rounded border bg-background px-3 py-2 text-sm md:col-span-2"
-          />
-          <input
-            type="datetime-local"
-            value={form.dueAt}
-            onChange={(e) => setForm((p) => ({ ...p, dueAt: e.target.value }))}
-            className="rounded border bg-background px-3 py-2 text-sm"
-          />
-          {role === 'OWNER' ? (
-            <select
-              value={form.assignedToUserId}
-              onChange={(e) => setForm((p) => ({ ...p, assignedToUserId: e.target.value }))}
-              className="rounded border bg-background px-3 py-2 text-sm"
-            >
-              {members.map((m) => (
-                <option key={m.userId} value={m.userId}>
-                  {m.fullname}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <div className="rounded border bg-muted/40 px-3 py-2 text-xs text-muted-foreground flex items-center">
-              Assigned to you
-            </div>
-          )}
-          <textarea
-            value={form.description}
-            onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
-            placeholder="Optional description"
-            rows={2}
-            className="rounded border bg-background px-3 py-2 text-sm md:col-span-2"
-          />
-          <button
-            onClick={createFollowUp}
-            disabled={busy === 'followup' || !form.title.trim()}
-            className="rounded border bg-foreground px-3 py-2 text-sm text-background disabled:opacity-50 md:col-span-2"
-          >
-            {busy === 'followup' ? 'Saving…' : 'Schedule follow-up'}
-          </button>
-        </div>
-
-        <ul className="space-y-2">
-          {followUps.length === 0 ? (
-            <li className="text-sm text-muted-foreground">No follow-ups scheduled.</li>
-          ) : (
-            followUps.map((f) => (
-              <li key={f.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2">
-                <div>
-                  <div className="text-sm font-medium">{f.title}</div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {formatDateTime(f.dueAt)} · {f.assignedTo?.fullname || 'Unassigned'} · {f.status}
-                  </div>
-                  {f.description && (
-                    <div className="text-[11px] text-muted-foreground">{f.description}</div>
-                  )}
-                </div>
-                {f.status === 'PENDING' && canComplete(f) && (
-                  <div className="flex gap-1">
-                    <button
-                      onClick={() => completeFollowUp(f.id)}
-                      disabled={busy === f.id}
-                      className="px-2 py-1 text-xs border rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
-                    >
-                      Complete
-                    </button>
-                    <button
-                      onClick={() => cancelFollowUp(f.id)}
-                      disabled={busy === f.id}
-                      className="px-2 py-1 text-xs border rounded hover:bg-muted disabled:opacity-50"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))
-          )}
-        </ul>
-      </section>
-
-      <section className="rounded border p-4">
-        <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">Internal note</h2>
-        <textarea
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          rows={2}
-          placeholder="Visible to your team only — never sent to the visitor or AI."
-          className="w-full rounded border bg-background px-3 py-2 text-sm"
-        />
-        <button
-          onClick={addNote}
-          disabled={busy === 'note' || !note.trim()}
-          className="mt-2 rounded border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50"
-        >
-          {busy === 'note' ? 'Saving…' : 'Add note'}
-        </button>
-      </section>
-
-      <section className="rounded border p-4">
-        <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">
-          Sales activity
-        </h2>
-        <ul className="space-y-3">
-          {activities.length === 0 ? (
-            <li className="text-sm text-muted-foreground">No activity yet.</li>
-          ) : (
-            activities.map((a) => (
-              <li key={a.id} className="flex items-start gap-3">
-                <div className="mt-1 h-2 w-2 rounded-full bg-foreground/60" />
-                <div>
-                  <div className="text-sm font-medium">{ACTIVITY_LABELS[a.type] ?? a.type}</div>
-                  {a.note && <div className="text-sm text-muted-foreground">{a.note}</div>}
-                  {a.type === 'STATUS_CHANGED' && a.metadata && (
-                    <div className="text-[11px] text-muted-foreground">
-                      {a.metadata.fromStatus} → {a.metadata.toStatus}
-                    </div>
-                  )}
-                  <div className="text-[11px] text-muted-foreground">
-                    {a.actor?.fullname || 'System'} · {formatDateTime(a.createdAt)}
-                  </div>
-                </div>
-              </li>
-            ))
-          )}
-        </ul>
-      </section>
+      <LeadCommunications
+        leadId={lead.id}
+        deliveries={communications?.deliveries ?? []}
+        whatsappActive={Boolean(communications?.whatsapp?.isActive)}
+        hasPhone={Boolean(customer.phone)}
+        nurture={communications?.nurture ?? null}
+      />
     </div>
   )
 }

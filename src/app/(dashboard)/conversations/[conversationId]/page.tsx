@@ -1,8 +1,10 @@
 import { client } from '@/lib/prisma'
 import { onGetChatMessages, onGetCustomerAnswers } from '@/actions/conversation'
 import { requireResourceAccess } from '@/lib/auth'
-import { CustomerPanel } from '@/components/dashboard/conversations/customer-panel'
 import { ConversationDetail } from '@/components/dashboard/conversations/conversation-detail'
+import { ConversationSplit } from '@/components/dashboard/conversations/conversation-split'
+import { LeadPanel } from '@/components/dashboard/conversations/lead-panel'
+import { loadConversationLeadPanel } from '@/server/conversations/lead-panel'
 import { notFound } from 'next/navigation'
 import React from 'react'
 
@@ -32,6 +34,7 @@ export default async function ConversationDetailPage({
       createdAt: true,
       flowCompletedAt: true,
       channel: true,
+      domain: { select: { timezone: true } },
       project: { select: { id: true, name: true, type: true, status: true } },
       qualification: {
         select: {
@@ -53,13 +56,16 @@ export default async function ConversationDetailPage({
     notFound()
   }
 
-  // Messages, customer answers and the assigned agent's name, all at once.
-  const [messagesRes, answersRes, assignedAgent] = await Promise.all([
+  // Messages, customer answers, the agent's name and the lead panel, all at
+  // once. Opening the conversation also marks the buyer's messages as read.
+  const [messagesRes, answersRes, assignedAgent, panel] = await Promise.all([
     onGetChatMessages(conversationId),
     onGetCustomerAnswers(room.customerId),
     room.assignedToUserId
       ? client.user.findUnique({ where: { id: room.assignedToUserId }, select: { id: true, fullname: true } })
       : null,
+    loadConversationLeadPanel(conversationId, room.domainId),
+    client.chatMessage.updateMany({ where: { chatRoomId: conversationId, senderType: 'VISITOR', seen: false }, data: { seen: true } }),
   ])
 
   const messagesData = messagesRes?.ok ? (messagesRes.data as any[]) : []
@@ -72,47 +78,42 @@ export default async function ConversationDetailPage({
   const flowCompletedAt = room.flowCompletedAt
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
-        {/* Left: header + ownership actions + realtime transcript + composer */}
-        <div className="flex-1 flex flex-col overflow-hidden border-r border-border">
-          <ConversationDetail
-            conversation={{
-              id: conversationId,
-              status: room.status,
-              assignedToUserId: room.assignedToUserId,
-              lastActivityAt: room.lastActivityAt,
-              createdAt: room.createdAt,
-              customer,
-              flowCompletedAt: room.flowCompletedAt,
-              assignedAgent,
-              channel: room.channel,
-            }}
-            domainId={room.domainId}
-            initialMessages={messages}
-            currentUserId={access.user.id}
-            role={access.membership.role}
-          />
-        </div>
-
-        {/* Right: customer panel */}
-        <div className="hidden w-[340px] flex-col overflow-hidden border-l border-border lg:flex">
-          <CustomerPanel
-            customer={{
-              id: room.customerId,
-              email: customer.email,
-              name: customer.name,
-              phone: customer.phone,
-              consentAt: answersData?.consentAt ?? null,
-              chatRooms: answersData?.chatRooms ?? [],
-            }}
-            questions={questions}
-            flowCompletedAt={room.flowCompletedAt}
+    <ConversationSplit
+      chat={
+        <ConversationDetail
+          conversation={{
+            id: conversationId,
+            status: room.status,
+            assignedToUserId: room.assignedToUserId,
+            lastActivityAt: room.lastActivityAt,
+            createdAt: room.createdAt,
+            customer,
+            flowCompletedAt,
+            assignedAgent,
+            channel: room.channel,
+          }}
+          domainId={room.domainId}
+          initialMessages={messages}
+          currentUserId={access.user.id}
+          role={access.membership.role}
+          timeZone={room.domain.timezone}
+        />
+      }
+      panel={
+        panel && (
+          <LeadPanel
+            key={conversationId}
             roomId={room.id}
+            role={access.membership.role}
+            panel={panel}
             project={room.project}
             qualification={room.qualification}
-            canEditQualification={true}
+            questions={questions}
+            flowCompletedAt={flowCompletedAt}
+            timeZone={room.domain.timezone}
           />
-        </div>
-    </div>
+        )
+      }
+    />
   )
 }

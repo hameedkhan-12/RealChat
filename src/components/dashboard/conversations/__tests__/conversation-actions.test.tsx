@@ -83,7 +83,7 @@ describe('ConversationActions', () => {
     )
 
     expect(screen.getByText(/owner override/i)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /close conversation/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^close$/i }))
     await waitFor(() => expect(onCloseConversation).toHaveBeenCalledWith('room-1'))
   })
 
@@ -168,7 +168,7 @@ describe('ConversationActions optimistic updates', () => {
         onOptimistic={onOptimistic}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: /return to bot/i }))
+    fireEvent.click(screen.getByRole('button', { name: /hand back to ai/i }))
     expect(onOptimistic).toHaveBeenCalledWith({ status: 'BOT', assignedToUserId: null })
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(screen.getByText(/only the assigned agent/i)).toBeTruthy()

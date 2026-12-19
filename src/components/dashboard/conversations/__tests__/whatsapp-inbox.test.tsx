@@ -6,6 +6,7 @@ import { MessageComposer } from '@/components/dashboard/conversations/message-co
 import { onGetWhatsAppComposer, onOwnerSendMessage } from '@/actions/conversation'
 
 vi.mock('@/actions/conversation', () => ({
+  onViewUnReadMessages: vi.fn(async () => undefined),
   onGetWhatsAppComposer: vi.fn(),
   onOwnerSendMessage: vi.fn(),
 }))

@@ -9,6 +9,7 @@ import { MessageComposer } from '@/components/dashboard/conversations/message-co
 import { useDashboardPusher } from '@/hooks/dashboard/use-dashboard-pusher'
 import {
   onGetChatMessages,
+  onViewUnReadMessages,
   onGetConversationState,
   onReactToMessage,
   type ConversationState,
@@ -27,6 +28,7 @@ type Props = {
   onRoomStateChange: (state: ConversationState) => void
   onActivityChange?: (lastActivityAt: Date) => void
   channel?: 'WIDGET' | 'WHATSAPP'
+  timeZone?: string
 }
 
 function normalizeMessage(raw: any): Message {
@@ -72,6 +74,7 @@ export function ConversationRealtime({
   onRoomStateChange,
   onActivityChange,
   channel = 'WIDGET',
+  timeZone,
 }: Props) {
   const [messages, setMessages] = useState<Message[]>(() => initialMessages.map(normalizeMessage))
   const [replyTo, setReplyTo] = useState<Message | null>(null)
@@ -135,6 +138,8 @@ export function ConversationRealtime({
       if (!roomData) return
 
       setMessages((previous) => mergeMessages(previous, roomData.message ?? []))
+      // The agent is looking at this chat: what just arrived counts as read.
+      if (document.visibilityState === 'visible') void onViewUnReadMessages(conversationId)
       if (roomData.lastActivityAt) {
         onActivityChange?.(new Date(roomData.lastActivityAt))
       }
@@ -216,6 +221,18 @@ export function ConversationRealtime({
     [domainId, conversationId, reconcileMessages],
   )
 
+  // Open at the latest message, and follow new ones while the agent is near the bottom.
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const lastCount = useRef(0)
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const first = lastCount.current === 0
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160
+    if (messages.length !== lastCount.current && (first || nearBottom)) el.scrollTop = el.scrollHeight
+    lastCount.current = messages.length
+  }, [messages.length])
+
   const { connected } = useDashboardPusher(domainId, conversationId, {
     onMessageCreated: handleMessageCreated,
     onMessageUpdated: handleMessageUpdated,
@@ -225,11 +242,11 @@ export function ConversationRealtime({
 
   // `canCompose` is supplied by the parent so that only the assigned agent\n  // (or a domain owner) may reply to a LIVE conversation.
   return (
-    <div className="flex-1 flex flex-col overflow-hidden border-r border-border">
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+    <div className="flex-1 flex flex-col overflow-hidden">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto bg-muted/30 px-4 py-4 space-y-3 md:px-6">
         {!connected && (
-          <div className="text-[10px] text-muted-foreground text-center">
-            Realtime disconnected — reconnecting…
+          <div className="text-[11px] text-muted-foreground text-center">
+            Reconnecting for new messages…
           </div>
         )}
         {statusNotice && (
@@ -259,6 +276,7 @@ export function ConversationRealtime({
               messages={messages}
               assignedAgentId={assignedToUserId}
               roomId={conversationId}
+              timeZone={timeZone}
               onReact={isWhatsApp && canCompose ? react : undefined}
               onReply={isWhatsApp && canCompose ? setReplyTo : undefined}
             />
@@ -270,7 +288,7 @@ export function ConversationRealtime({
           </>
         )}
       </div>
-      <div className="border-t p-3 bg-muted/50">
+      <div className="border-t bg-card p-3">
         {canCompose ? (
           <MessageComposer
             conversationId={conversationId}
@@ -285,11 +303,11 @@ export function ConversationRealtime({
             }}
           />
         ) : (
-          <div className="p-4 text-xs text-muted-foreground text-center bg-muted/50">
+          <div className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground text-center">
             {status === 'CLOSED'
               ? 'This conversation is closed. Messages cannot be sent.'
               : status !== 'LIVE'
-                ? 'Agent replies are only available when the conversation is LIVE.'
+                ? 'Take over the conversation to reply yourself.'
                 : 'You are not the assigned agent for this conversation.'}
           </div>
         )}

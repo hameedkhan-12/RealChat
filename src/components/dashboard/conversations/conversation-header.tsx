@@ -1,6 +1,6 @@
-import { Badge } from '@/components/ui/badge'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { User } from 'lucide-react'
+import Link from 'next/link'
+import { ArrowLeft, Globe, MessageCircle } from 'lucide-react'
+import { cn } from '@/lib/utils'
 
 type Props = {
   conversation: {
@@ -22,80 +22,55 @@ type Props = {
     } | null
     channel?: 'WIDGET' | 'WHATSAPP'
   }
+  /** Ownership buttons, shown on the right. */
+  actions?: React.ReactNode
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  BOT: 'Bot',
-  WAITING_AGENT: 'Waiting Agent',
-  LIVE: 'Live',
-  CLOSED: 'Closed',
+const STATUS: Record<string, { label: string; className: string }> = {
+  BOT: { label: 'AI assistant', className: 'bg-primary/10 text-primary' },
+  WAITING_AGENT: { label: 'Waiting for agent', className: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300' },
+  LIVE: { label: 'Live', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300' },
+  CLOSED: { label: 'Closed', className: 'bg-muted text-muted-foreground' },
 }
 
-const STATUS_VARIANTS: Record<string, string> = {
-  BOT: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-  WAITING_AGENT: 'bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300',
-  LIVE: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
-  CLOSED: 'bg-gray-100 text-gray-700 dark:bg-gray-900 dark:text-gray-300',
-}
-
-function assignedLabel(conversation: Props['conversation']): string {
+function handledBy(conversation: Props['conversation']): string | null {
   // A room only has an owning agent while LIVE. BOT rooms are handled by the
   // bot and WAITING_AGENT rooms are unassigned, so never display an id there.
-  if (conversation.status === 'BOT') return 'Bot handling'
-  if (conversation.status === 'WAITING_AGENT') return 'Unassigned'
-  if (conversation.status === 'LIVE') {
-    return conversation.assignedAgent?.fullname || 'Assigned agent'
-  }
-  return conversation.assignedAgent?.fullname || '—'
+  if (conversation.status === 'BOT') return 'AI is replying'
+  if (conversation.status === 'WAITING_AGENT') return 'No agent yet'
+  if (conversation.status === 'LIVE') return conversation.assignedAgent?.fullname ? `With ${conversation.assignedAgent.fullname}` : 'With an agent'
+  return conversation.assignedAgent?.fullname ? `Last handled by ${conversation.assignedAgent.fullname}` : null
 }
 
-export function ConversationHeader({ conversation }: Props) {
-  return (
-    <div className="border-b p-4 bg-muted/50 flex flex-col gap-3">
-      <div className="flex items-start gap-4">
-        <Avatar className="h-10 w-10 flex-shrink-0">
-          <AvatarFallback className="bg-muted"><User /></AvatarFallback>
-        </Avatar>
-        <div className="flex-1 min-w-0">
-          <h2 className="text-sm font-bold truncate">
-            {conversation.customer.name || conversation.customer.email || 'Unknown Customer'}
-          </h2>
-          <p className="text-xs text-muted-foreground truncate">
-            {conversation.customer.email || conversation.customer.phone || 'No contact info'}
-          </p>
-        </div>
-        <Badge variant="secondary" className={STATUS_VARIANTS[conversation.status] || 'bg-muted'}>
-          {STATUS_LABELS[conversation.status] || conversation.status}
-        </Badge>
-        {conversation.channel === 'WHATSAPP' && (
-          <Badge variant="outline" className="shrink-0">WhatsApp</Badge>
-        )}
-      </div>
+function initials(name: string): string {
+  return name.split(/[\s@]+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?'
+}
 
-      <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-        <div className="flex items-center gap-1">
-          <span>Status:</span>
-          <span className="font-medium">{STATUS_LABELS[conversation.status] || conversation.status}</span>
+export function ConversationHeader({ conversation, actions }: Props) {
+  const name = conversation.customer.name || conversation.customer.email || conversation.customer.phone || 'Anonymous visitor'
+  const status = STATUS[conversation.status] ?? { label: conversation.status, className: 'bg-muted text-muted-foreground' }
+  const whatsapp = conversation.channel === 'WHATSAPP'
+  const ChannelIcon = whatsapp ? MessageCircle : Globe
+  const who = handledBy(conversation)
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-card px-4 py-3">
+      <Link href="/conversations" className="-ml-1 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground md:hidden" aria-label="Back to inbox">
+        <ArrowLeft className="size-5" />
+      </Link>
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-muted-foreground">{initials(name)}</span>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-sm font-semibold">{name}</h2>
+          <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium', status.className)}>{status.label}</span>
         </div>
-        <div className="flex items-center gap-1">
-          <span>Assigned Agent:</span>
-          <span className="font-medium">{assignedLabel(conversation)}</span>
-        </div>
-        <div className="flex items-center gap-1">
-          <span>Questionnaire:</span>
-          <span className="font-medium">
-            {conversation.flowCompletedAt ? 'Completed' : 'Incomplete'}
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
-          <span>Last Activity:</span>
-          <span className="font-medium">
-            {conversation.lastActivityAt
-              ? new Date(conversation.lastActivityAt).toLocaleString()
-              : '—'}
-          </span>
-        </div>
+        <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <ChannelIcon className={cn('size-3.5 shrink-0', whatsapp ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400')} aria-hidden />
+          <span className="shrink-0">{whatsapp ? 'WhatsApp' : 'Website chat'}</span>
+          {who && <span className="truncate">· {who}</span>}
+        </p>
       </div>
+      {actions && <div className="ml-auto">{actions}</div>}
     </div>
   )
 }
