@@ -19,6 +19,7 @@ const FollowUpSettingsSchema = z.object({
     .refine((d) => d.every((v, i) => i === 0 || v > d[i - 1]), 'DAYS_MUST_INCREASE'),
   visitWhatsAppEnabled: z.boolean(),
   dailyDigestEnabled: z.boolean(),
+  weeklyReportEnabled: z.boolean().optional(),
 })
 export type FollowUpSettingsInput = z.infer<typeof FollowUpSettingsSchema>
 
@@ -58,7 +59,7 @@ export const onGetFollowUpSettings = async (domainId: string) =>
     const [bot, domain, configs, templates, active] = await Promise.all([
       client.chatBot.findUnique({
         where: { domainId: id },
-        select: { followUpsEnabled: true, followUpDelaysHours: true, visitWhatsAppEnabled: true, dailyDigestEnabled: true },
+        select: { followUpsEnabled: true, followUpDelaysHours: true, visitWhatsAppEnabled: true, dailyDigestEnabled: true, weeklyReportEnabled: true },
       }),
       client.domain.findUniqueOrThrow({ where: { id }, select: { notificationEmails: true } }),
       client.whatsAppConfig.count({ where: { domainId: id, isActive: true } }),
@@ -77,6 +78,7 @@ export const onGetFollowUpSettings = async (domainId: string) =>
       followUpDays: (bot?.followUpDelaysHours ?? [24, 72, 168]).map((h) => Math.round((h / 24) * 10) / 10),
       visitWhatsAppEnabled: bot?.visitWhatsAppEnabled ?? true,
       dailyDigestEnabled: bot?.dailyDigestEnabled ?? true,
+      weeklyReportEnabled: bot?.weeklyReportEnabled ?? true,
       whatsappConnected: configs > 0,
       hasNotificationEmails: domain.notificationEmails.length > 0,
       templates: CUSTOMER_TEMPLATES.map((t) => ({ ...t, status: statusOf(t.name) })),
@@ -84,7 +86,7 @@ export const onGetFollowUpSettings = async (domainId: string) =>
     }
   })
 
-/** OWNER: customer follow-ups, visit messages on WhatsApp, and the daily summary. */
+/** OWNER: customer follow-ups, visit messages on WhatsApp, and the daily and weekly summaries. */
 export const onUpdateFollowUpSettings = async (domainId: string, input: FollowUpSettingsInput) =>
   action(async () => {
     const id = DomainId.parse(domainId)
@@ -96,6 +98,7 @@ export const onUpdateFollowUpSettings = async (domainId: string, input: FollowUp
       followUpDelaysHours: data.followUpDays.map((d) => Math.round(d * 24)),
       visitWhatsAppEnabled: data.visitWhatsAppEnabled,
       dailyDigestEnabled: data.dailyDigestEnabled,
+      ...(data.weeklyReportEnabled === undefined ? {} : { weeklyReportEnabled: data.weeklyReportEnabled }),
     }
     await client.chatBot.upsert({ where: { domainId: id }, create: { domainId: id, ...values }, update: values })
     return { saved: true }

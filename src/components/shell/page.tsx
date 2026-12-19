@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
  */
 export function PageContainer({ children, className, wide }: { children: React.ReactNode; className?: string; wide?: boolean }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div className="min-h-0 flex-1 overflow-y-auto print:overflow-visible">
       <div className={cn('mx-auto w-full space-y-6 px-4 py-6 md:px-8 md:py-8', wide ? 'max-w-[1600px]' : 'max-w-7xl', className)}>{children}</div>
     </div>
   )

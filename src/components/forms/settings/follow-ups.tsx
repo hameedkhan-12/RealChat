@@ -53,6 +53,7 @@ export function FollowUpSettings({ domainId, canEdit }: Props) {
       followUpDays,
       visitWhatsAppEnabled: data.visitWhatsAppEnabled,
       dailyDigestEnabled: data.dailyDigestEnabled,
+      weeklyReportEnabled: data.weeklyReportEnabled,
     })
     setSaving(false)
     setMessage(
@@ -62,7 +63,7 @@ export function FollowUpSettings({ domainId, canEdit }: Props) {
     )
   }
 
-  const toggle = (key: 'followUpsEnabled' | 'visitWhatsAppEnabled' | 'dailyDigestEnabled', label: string, help: string) => (
+  const toggle = (key: 'followUpsEnabled' | 'visitWhatsAppEnabled' | 'dailyDigestEnabled' | 'weeklyReportEnabled', label: string, help: string) => (
     <div className="flex items-start justify-between gap-4">
       <div>
         <Label htmlFor={`fu-${key}`}>{label}</Label>
@@ -104,7 +105,12 @@ export function FollowUpSettings({ domainId, canEdit }: Props) {
         'Daily leads summary',
         'At 9 am office time: new leads ranked hot to cold, today’s visits, and leads with no activity for 3 days.'
       )}
-      {data.dailyDigestEnabled && !data.hasNotificationEmails && (
+      {toggle(
+        'weeklyReportEnabled',
+        'Weekly sales report',
+        'Monday at 9 am: last week’s leads, visits and deals compared with the week before, the AI assistant’s work, and each person’s results.'
+      )}
+      {(data.dailyDigestEnabled || data.weeklyReportEnabled) && !data.hasNotificationEmails && (
         <p className="text-xs text-destructive">Add a team email under Notifications to receive the summary.</p>
       )}
 

@@ -16,6 +16,7 @@ export type CommunicationEventType =
   | 'VISIT_REMINDER'
   | 'VISIT_FOLLOW_UP'
   | 'DAILY_DIGEST'
+  | 'WEEKLY_REPORT'
 
 export type CommunicationDeliveryStatus =
   | 'PENDING'
@@ -151,4 +152,5 @@ export const EVENT_TYPE_LABELS: Record<CommunicationEventType, string> = {
   VISIT_REMINDER: 'Visit reminder',
   VISIT_FOLLOW_UP: 'After-visit message',
   DAILY_DIGEST: 'Daily leads summary',
+  WEEKLY_REPORT: 'Weekly sales report',
 }
