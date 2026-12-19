@@ -77,6 +77,7 @@ const DETAIL_PAGES: { prefix: string; title: string; parent: string }[] = [
   { prefix: '/conversations/', title: 'Conversation', parent: '/conversations' },
   { prefix: '/leads/', title: 'Lead', parent: '/leads' },
   { prefix: '/reactivation/', title: 'Campaign', parent: '/reactivation' },
+  { prefix: '/projects/', title: 'Units', parent: '/projects' },
 ]
 
 export type PageMeta = { group: string; title: string; description: string; parent?: { label: string; href: string } }

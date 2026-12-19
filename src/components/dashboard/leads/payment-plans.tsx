@@ -1,6 +1,8 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { onGetAvailableUnits } from '@/actions/units'
+import { unitTitle } from '@/lib/units'
 import { toast } from 'sonner'
 import { CalendarCheck, Copy, Eye, ExternalLink, FileText, MessageCircle, Plus, Trash2 } from 'lucide-react'
 import { onCreatePaymentPlan, onRevokePaymentPlan } from '@/actions/payment-plans'
@@ -19,6 +21,8 @@ import {
 import { planErrorText } from '@/lib/plans'
 import { cn } from '@/lib/utils'
 import type { PaymentPlanSummary } from '@/server/payment-plans'
+
+type AvailableUnit = { id: string; code: string; kind: string; bedrooms: number | null; size: string | null; floor: string | null; block: string | null; price: number; features: string | null }
 
 type Project = { id: string; name: string; priceFrom: string | null }
 
@@ -219,6 +223,29 @@ function NewPlanDialog({
   const [validUntil, setValidUntil] = useState(() => isoDateInDays(14))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loaded, setLoaded] = useState<{ projectId: string; units: AvailableUnit[] } | null>(null)
+  const units = loaded && loaded.projectId === projectId ? loaded.units : []
+
+  // A project with a unit list offers its free units, so the plan starts from the real price.
+  useEffect(() => {
+    if (!open || !projectId) return
+    let live = true
+    void onGetAvailableUnits(projectId).then((res) => {
+      if (live) setLoaded({ projectId, units: res.ok ? res.data.units : [] })
+    })
+    return () => {
+      live = false
+    }
+  }, [open, projectId])
+
+  const pickUnit = (id: string) => {
+    const u = units.find((x) => x.id === id)
+    if (!u) return
+    setTitle(unitTitle(u).slice(0, 120))
+    setUnitDetails([u.size, u.bedrooms ? `${u.bedrooms} bedrooms` : null, u.features].filter(Boolean).join(' · ').slice(0, 500))
+    setTotal(String(u.price))
+    setRows(null)
+  }
 
   const totalNum = Number(total.replace(/[^\d]/g, '')) || 0
   // Generated from the builder until the agent edits a row by hand.
@@ -294,6 +321,21 @@ function NewPlanDialog({
                 ))}
               </select>
             </label>
+            {units.length > 0 && (
+              <label className="text-sm sm:col-span-2">
+                <span className="mb-1 block font-medium">Start from an available unit</span>
+                <select defaultValue="" onChange={(e) => pickUnit(e.target.value)} className={input} aria-label="Available unit">
+                  <option value="" disabled>
+                    {units.length} available, choose one to fill in the unit and price
+                  </option>
+                  {units.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {unitTitle(u)}: {formatMoney(u.price)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="text-sm">
               <span className="mb-1 block font-medium">Total price (PKR)</span>
               <input required inputMode="numeric" value={total ? Number(totalNum).toLocaleString('en-US') : ''} onChange={(e) => { setTotal(e.target.value); setRows(null) }} placeholder="25,000,000" className={cn(input, 'tabular-nums')} />

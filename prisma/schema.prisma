@@ -186,6 +186,8 @@ enum LeadActivityType {
   PAYMENT_PLAN_VIEWED
   PAYMENT_PLAN_VISIT_BOOKED
   PAYMENT_PLAN_REVOKED
+  UNIT_HELD
+  UNIT_SOLD
 }
 
 /**
@@ -447,6 +449,7 @@ model Domain {
   reactivationCampaigns   ReactivationCampaign[]
   reactivationTargets     ReactivationTarget[]
   paymentPlans            PaymentPlan[]
+  propertyUnits           PropertyUnit[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -816,6 +819,7 @@ model RealEstateProject {
   leads            Lead[]
   conversionEvents LeadConversionEvent[]
   paymentPlans     PaymentPlan[]
+  units            PropertyUnit[]
 
   @@unique([domainId, slug])
   @@index([domainId])
@@ -887,6 +891,8 @@ model Lead {
   nurture                 LeadNurture?
   reactivationTargets     ReactivationTarget[]
   paymentPlans            PaymentPlan[]
+  heldUnits               PropertyUnit[]          @relation("HeldUnits")
+  boughtUnits             PropertyUnit[]          @relation("BoughtUnits")
 
   @@index([domainId, status])
   @@index([domainId, assignedToUserId])
@@ -1454,4 +1460,49 @@ model CronRun {
   /// Successful runs since the row was created; cheap evidence the schedule works.
   okCount        Int       @default(0)
   updatedAt      DateTime  @updatedAt
+}
+
+enum UnitStatus {
+  AVAILABLE
+  ON_HOLD
+  SOLD
+}
+
+/// One unit for sale in a project (apartment B-704, plot 112, shop G-3), so
+/// the AI assistant offers only what is actually free. A hold past its
+/// `heldUntil` counts as available again without a job to release it.
+model PropertyUnit {
+  id            String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId      String     @db.Uuid
+  projectId     String     @db.Uuid
+  /// The unit's own name, unique in the project: "B-704", "Plot 112".
+  code          String
+  /// Apartment, House, Plot, Shop, Office, Penthouse...
+  kind          String     @default("Apartment")
+  bedrooms      Int?
+  /// As buyers say it: "1,250 sq ft", "5 marla", "1 kanal".
+  size          String?
+  floor         String?
+  /// Tower, block, street or phase.
+  block         String?
+  /// Whole currency units in the project's currency (PKR by default).
+  price         BigInt
+  status        UnitStatus @default(AVAILABLE)
+  features      String?
+  floorPlanUrl  String?
+  heldForLeadId String?    @db.Uuid
+  heldUntil     DateTime?
+  soldToLeadId  String?    @db.Uuid
+  soldAt        DateTime?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  domain  Domain            @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  project RealEstateProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  heldFor Lead?             @relation("HeldUnits", fields: [heldForLeadId], references: [id], onDelete: SetNull)
+  soldTo  Lead?             @relation("BoughtUnits", fields: [soldToLeadId], references: [id], onDelete: SetNull)
+
+  @@unique([projectId, code])
+  @@index([domainId, status, price])
+  @@index([projectId, status])
 }

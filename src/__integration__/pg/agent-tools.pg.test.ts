@@ -26,6 +26,7 @@ describe('AI agent tools (real PostgreSQL)', () => {
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
       'search_knowledge',
       'list_projects',
+      'find_units',
       'save_lead_details',
       'find_visit_slots',
       'book_visit',
