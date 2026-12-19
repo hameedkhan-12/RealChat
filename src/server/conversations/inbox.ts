@@ -23,6 +23,10 @@ export type ChatRoomItem = {
   latestMessage: string | null
   project: { id: string; name: string } | null
   qualificationStatus: string | null
+  channel: 'WIDGET' | 'WHATSAPP'
+  unread: number
+  leadStatus: string | null
+  assigneeName: string | null
 }
 
 export type InboxPage = { items: ChatRoomItem[]; nextCursor: string | null }
@@ -65,6 +69,18 @@ async function latestMessages(roomIds: string[]): Promise<Map<string, string>> {
   return new Map(rows.map((r) => [r.roomId, r.message]))
 }
 
+/** Unopened buyer messages per room, from `ChatMessage(chatRoomId, createdAt)`. */
+async function unreadCounts(roomIds: string[]): Promise<Map<string, number>> {
+  if (roomIds.length === 0) return new Map()
+  const rows = await client.$queryRaw<Array<{ roomId: string; count: number }>>(Prisma.sql`
+    SELECT "chatRoomId"::text AS "roomId", COUNT(*)::int AS count
+    FROM "ChatMessage"
+    WHERE "chatRoomId" = ANY(${roomIds}::uuid[]) AND "senderType" = 'VISITOR' AND seen = false
+    GROUP BY "chatRoomId"
+  `)
+  return new Map(rows.map((r) => [r.roomId, r.count]))
+}
+
 /**
  * One page of a website's inbox, newest activity first. Callers must have
  * checked access to `domainId` already.
@@ -105,7 +121,10 @@ export async function listChatRooms(q: InboxQuery): Promise<InboxPage> {
       pageUrl: true,
       assignedToUserId: true,
       project: { select: { id: true, name: true } },
+      channel: true,
       qualification: { select: { status: true } },
+      lead: { select: { status: true } },
+      assignedTo: { select: { fullname: true } },
       customer: { select: { id: true, email: true, name: true, phone: true } },
     },
   })
@@ -114,7 +133,8 @@ export async function listChatRooms(q: InboxQuery): Promise<InboxPage> {
   const items = hasMore ? rooms.slice(0, limit) : rooms
   const last = items[items.length - 1]
   const nextCursor = hasMore && last?.lastActivityAt ? `${last.lastActivityAt.toISOString()}|${last.id}` : null
-  const latest = await latestMessages(items.map((r) => r.id))
+  const ids = items.map((r) => r.id)
+  const [latest, unread] = await Promise.all([latestMessages(ids), unreadCounts(ids)])
 
   return {
     items: items.map((r) => ({
@@ -130,6 +150,10 @@ export async function listChatRooms(q: InboxQuery): Promise<InboxPage> {
       latestMessage: latest.get(r.id) || null,
       project: r.project,
       qualificationStatus: r.qualification?.status ?? null,
+      channel: r.channel,
+      unread: unread.get(r.id) ?? 0,
+      leadStatus: r.lead?.status ?? null,
+      assigneeName: r.assignedTo?.fullname ?? null,
     })),
     nextCursor,
   }
@@ -149,6 +173,10 @@ export function toInboxPageData(page: InboxPage): InboxPageData {
       latestMessage: r.latestMessage,
       project: r.project,
       qualificationStatus: r.qualificationStatus,
+      channel: r.channel,
+      unread: r.unread,
+      leadStatus: r.leadStatus,
+      assigneeName: r.assigneeName,
     })),
   }
 }

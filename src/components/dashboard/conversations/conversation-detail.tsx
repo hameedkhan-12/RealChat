@@ -41,6 +41,8 @@ type Props = {
   initialMessages: Message[]
   currentUserId: string
   role: 'OWNER' | 'AGENT'
+  /** The website's timezone, for message times. */
+  timeZone?: string
 }
 
 /**
@@ -54,6 +56,7 @@ export function ConversationDetail({
   initialMessages,
   currentUserId,
   role,
+  timeZone,
 }: Props) {
   const [status, setStatus] = useState(conversation.status)
   const [assignedToUserId, setAssignedToUserId] = useState(conversation.assignedToUserId)
@@ -95,15 +98,17 @@ export function ConversationDetail({
           assignedAgent,
           lastActivityAt,
         }}
-      />
-      <ConversationActions
-        conversationId={conversation.id}
-        status={status}
-        assignedToUserId={assignedToUserId}
-        currentUserId={currentUserId}
-        role={role}
-        onChanged={refreshState}
-        onOptimistic={applyOptimistic}
+        actions={
+          <ConversationActions
+            conversationId={conversation.id}
+            status={status}
+            assignedToUserId={assignedToUserId}
+            currentUserId={currentUserId}
+            role={role}
+            onChanged={refreshState}
+            onOptimistic={applyOptimistic}
+          />
+        }
       />
       <ConversationRealtime
         key={conversation.id}
@@ -116,6 +121,7 @@ export function ConversationDetail({
         onRoomStateChange={applyState}
         onActivityChange={handleActivity}
         channel={conversation.channel}
+        timeZone={timeZone}
       />
     </>
   )

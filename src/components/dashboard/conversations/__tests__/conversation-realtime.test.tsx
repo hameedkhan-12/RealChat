@@ -20,6 +20,7 @@ vi.mock('@/hooks/dashboard/use-dashboard-pusher', () => ({
 }))
 
 vi.mock('@/actions/conversation', () => ({
+  onViewUnReadMessages: vi.fn(async () => undefined),
   onGetChatMessages: vi.fn(),
   onGetConversationState: vi.fn(),
 }))
@@ -197,6 +198,6 @@ describe('ConversationRealtime', () => {
   it('shows a disconnected banner when realtime is offline', () => {
     connectedRef.current = false
     renderRealtime()
-    expect(screen.getByText(/realtime disconnected/i)).toBeTruthy()
+    expect(screen.getByText(/reconnecting for new messages/i)).toBeTruthy()
   })
 })

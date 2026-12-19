@@ -142,4 +142,51 @@ describe('InboxList', () => {
     await waitFor(() => expect(f.calls.at(-1)?.searchParams.get('search')).toBe('dan'))
     expect(window.location.search).toContain('search=dan')
   })
+
+  it('shows unread counts, channel and stage, and treats the open conversation as read', () => {
+    const items: InboxRow[] = [
+      { ...row('r1', 'Ayesha', 'LIVE', 1), channel: 'WHATSAPP', unread: 3, leadStatus: 'NEGOTIATION', assigneeName: 'Asma Tariq' },
+      { ...row('r2', 'Bilal', 'BOT', 2), channel: 'WIDGET', unread: 2 },
+    ]
+    const { rerender } = render(<InboxList domainId={DOMAIN} initial={{ items, nextCursor: null }} initialSearch="" />)
+    expect(screen.getByText('3')).toBeTruthy()
+    expect(screen.getByText('2')).toBeTruthy()
+    expect(screen.getByText('Negotiation')).toBeTruthy()
+    expect(screen.getByText('Asma')).toBeTruthy()
+    expect(screen.getAllByText('WhatsApp').length).toBe(1)
+
+    // Opening Bilal's chat clears its badge, and it stays clear after moving on.
+    rerender(<InboxList domainId={DOMAIN} initial={{ items, nextCursor: null }} initialSearch="" activeId="r2" />)
+    expect(screen.queryByText('2')).toBeNull()
+    expect(screen.getByRole('link', { current: 'page' }).getAttribute('href')).toBe('/conversations/r2')
+    rerender(<InboxList domainId={DOMAIN} initial={{ items, nextCursor: null }} initialSearch="" activeId="r1" />)
+    expect(screen.queryByText('2')).toBeNull()
+    expect(screen.queryByText('3')).toBeNull()
+  })
+
+  it('moves to the next conversation with j and arrow keys, but not while typing', () => {
+    const clicks: string[] = []
+    const onClick = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement).closest('a')
+      if (a) {
+        e.preventDefault()
+        clicks.push(a.getAttribute('href')!)
+      }
+    }
+    document.addEventListener('click', onClick, true)
+    try {
+      render(<InboxList domainId={DOMAIN} initial={ALL} initialSearch="" activeId="r1" />)
+      fireEvent.keyDown(window, { key: 'j' })
+      expect(clicks).toEqual(['/conversations/r2'])
+      expect(document.activeElement?.getAttribute('href')).toBe('/conversations/r2')
+
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+      expect(clicks).toEqual(['/conversations/r2', '/conversations/r3'])
+
+      fireEvent.keyDown(screen.getByLabelText('Search conversations'), { key: 'j' })
+      expect(clicks).toHaveLength(2)
+    } finally {
+      document.removeEventListener('click', onClick, true)
+    }
+  })
 })

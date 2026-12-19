@@ -13,6 +13,14 @@ export type InboxRow = {
   latestMessage: string | null
   project: { id: string; name: string } | null
   qualificationStatus: string | null
+  /** Where the buyer is talking to us. Optional so older payloads still parse. */
+  channel?: 'WIDGET' | 'WHATSAPP'
+  /** Buyer messages no one has opened yet. */
+  unread?: number
+  /** Pipeline stage of the lead made from this conversation, if any. */
+  leadStatus?: string | null
+  /** Name of the agent who owns the conversation. */
+  assigneeName?: string | null
 }
 
 export type InboxPageData = { items: InboxRow[]; nextCursor: string | null }

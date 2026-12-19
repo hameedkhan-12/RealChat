@@ -428,7 +428,7 @@ export function LeadDetailClient({
         />
       )}
 
-      <section className="rounded border p-4">
+      <section id="follow-ups" className="scroll-mt-4 rounded border p-4">
         <h2 className="text-xs font-bold uppercase text-muted-foreground mb-3">Follow-ups</h2>
 
         <div className="grid gap-2 md:grid-cols-2 mb-4">
