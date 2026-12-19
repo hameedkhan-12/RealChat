@@ -9,6 +9,9 @@ import { findActiveProjectByAnswer } from '@/server/projects'
 import { ensureLeadForRoom } from '@/server/leads'
 import { bookVisit } from '@/server/booking'
 import { escalateToHuman } from '@/server/handoff'
+import { findAvailableUnits, unitSummaryByProject } from '@/server/units'
+import { parseAmount } from '@/lib/units'
+import { formatMoney, pkrInWords } from '@/lib/payment-plans'
 
 /**
  * Tools the AI sales agent can call. They are provider-neutral: each carries a
@@ -141,6 +144,7 @@ const listProjects = defineTool({
         ...(input.city ? { city: { equals: input.city, mode: 'insensitive' as const } } : {}),
       },
       select: {
+        id: true,
         name: true,
         slug: true,
         type: true,
@@ -153,11 +157,97 @@ const listProjects = defineTool({
       orderBy: { name: 'asc' },
       take: 30,
     })
+    const units = await unitSummaryByProject(ctx.domainId, ctx.now)
     return {
       result: {
-        projects: projects.map((p) => ({
-          ...p,
-          description: clip(p.description, 300),
+        projects: projects.map(({ id, ...p }) => {
+          const u = units.get(id)
+          return {
+            ...p,
+            description: clip(p.description, 300),
+            // Only for projects with a unit list: then find_units is the source of truth.
+            ...(u
+              ? {
+                  unitsAvailable: u.available,
+                  availableFrom: u.availableFrom != null ? priceText(u.availableFrom, p.currency) : null,
+                }
+              : {}),
+          }
+        }),
+      },
+    }
+  },
+})
+
+// ── find_units ──────────────────────────────────────────────────────────────
+
+const priceText = (amount: number, currency: string | null) => {
+  const words = pkrInWords(amount, currency || 'PKR')
+  return `${formatMoney(amount, currency || 'PKR')}${words ? ` (${words})` : ''}`
+}
+
+const findUnits = defineTool({
+  name: 'find_units',
+  description:
+    'Search the units that are available right now (not sold or on hold) in projects that keep a unit list. ' +
+    'Use it before saying any unit, floor, size or price is available, and to suggest units that fit the budget. ' +
+    'Budgets may be written as "2 crore", "90 lakh" or digits. Offer at most three units at a time.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      project: { type: 'string', description: 'Optional project name or slug.' },
+      kind: { type: 'string', description: 'Optional: apartment, house, plot, shop, office, penthouse...' },
+      bedrooms: { type: 'integer', description: 'Optional exact number of bedrooms.' },
+      budgetMax: { type: 'string', description: 'Optional highest price, e.g. "2.5 crore".' },
+      budgetMin: { type: 'string', description: 'Optional lowest price.' },
+    },
+    required: [],
+    additionalProperties: false,
+  },
+  parse: z
+    .object({
+      project: str(120).optional(),
+      kind: str(40).optional(),
+      bedrooms: z.number().int().min(0).max(20).optional(),
+      budgetMax: z.union([str(40), z.number()]).optional(),
+      budgetMin: z.union([str(40), z.number()]).optional(),
+    })
+    .strict(),
+  mutates: false,
+  async run(ctx, input) {
+    const room = await client.chatRoom.findUnique({ where: { id: ctx.roomId }, select: { projectId: true } })
+    const named = input.project ? await findActiveProjectByAnswer(ctx.domainId, input.project) : null
+    if (input.project && !named) return { result: { error: 'PROJECT_NOT_FOUND', hint: 'Use list_projects for the exact names.' } }
+    const projectId = named?.id ?? (input.project ? null : room?.projectId ?? null)
+    const maxPrice = input.budgetMax != null ? parseAmount(input.budgetMax) : null
+    const minPrice = input.budgetMin != null ? parseAmount(input.budgetMin) : null
+    // Searching "apartment" also finds "2-bed apartment"; a plain "flat" means an apartment.
+    const kind = input.kind && /^flats?$/i.test(input.kind) ? 'apartment' : input.kind?.replace(/s$/i, '')
+    const { units, total } = await findAvailableUnits(
+      ctx.domainId,
+      { projectId, kind, bedrooms: input.bedrooms ?? null, maxPrice, minPrice, limit: 8 },
+      ctx.now
+    )
+    const listed = projectId
+      ? await client.propertyUnit.count({ where: { domainId: ctx.domainId, projectId } })
+      : await client.propertyUnit.count({ where: { domainId: ctx.domainId } })
+    return {
+      result: {
+        ...(listed === 0
+          ? { note: 'This company keeps no unit list here. Do not claim specific units are available; use search_knowledge and offer the team.' }
+          : {}),
+        totalMatching: total,
+        units: units.map((u) => ({
+          project: u.project.name,
+          unit: u.code,
+          kind: u.kind,
+          bedrooms: u.bedrooms,
+          size: u.size,
+          floor: u.floor,
+          block: u.block,
+          price: priceText(Number(u.price), u.project.currency),
+          features: clip(u.features, 200),
+          floorPlan: u.floorPlanUrl,
         })),
       },
     }
@@ -395,6 +485,7 @@ const handoffToHuman = defineTool({
 export const AGENT_TOOLS: readonly AgentTool[] = [
   searchKnowledge,
   listProjects,
+  findUnits,
   saveLeadDetails,
   findVisitSlots,
   bookVisitTool,

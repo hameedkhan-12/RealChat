@@ -116,7 +116,7 @@ describe('AI sales agent loop (real PostgreSQL)', () => {
     expect(input.context).toContain('Company: Skyline Realty')
     expect(input.context).toContain('Asia/Karachi')
     expect(input.context).toContain('weekend site tours')
-    expect(input.tools).toHaveLength(6)
+    expect(input.tools).toHaveLength(7)
 
     await expect(client.leadQualification.findUniqueOrThrow({ where: { roomId: room.id } })).resolves.toMatchObject({
       propertyType: 'apartment',

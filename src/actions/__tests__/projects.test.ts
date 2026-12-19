@@ -16,6 +16,7 @@ vi.mock('@/lib/prisma', () => {
   return { client: mockClient }
 })
 
+vi.mock('@/server/units', () => ({ unitSummaryByProject: vi.fn(async () => new Map()) }))
 vi.mock('@clerk/nextjs/server', () => ({
   currentUser: vi.fn(() => Promise.resolve(null)),
   clerkClient: vi.fn(() => Promise.resolve({ users: { updateUser: vi.fn() } })),

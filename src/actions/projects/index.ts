@@ -1,5 +1,6 @@
 'use server'
 
+import { unitSummaryByProject } from '@/server/units'
 import crypto from 'crypto'
 import { client } from '@/lib/prisma'
 import { requireDomainAccess } from '@/lib/auth'
@@ -92,7 +93,10 @@ export const onGetRealEstateProjects = async (domainId: string): Promise<ActionR
         _count: { select: { knowledgeItems: true, chatRooms: true } },
       },
     })
-    return { projects }
+    const units = await unitSummaryByProject(domainId)
+    return {
+      projects: projects.map((p) => ({ ...p, units: units.get(p.id) ?? { total: 0, available: 0, availableFrom: null } })),
+    }
   })
 }
 

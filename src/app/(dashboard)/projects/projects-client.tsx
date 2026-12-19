@@ -1,6 +1,8 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
+import { ChevronRight } from 'lucide-react'
 import {
   onArchiveRealEstateProject,
   onCreateRealEstateProject,
@@ -31,6 +33,7 @@ type Project = {
   currency: string | null
   aliases: string[]
   _count?: { knowledgeItems: number; chatRooms: number }
+  units?: { total: number; available: number; availableFrom: number | null }
 }
 
 type Props = {
@@ -228,6 +231,17 @@ export function ProjectsClient({ domainId, canManage, initialProjects }: Props) 
                       {project._count?.knowledgeItems ?? 0} knowledge ·{' '}
                       {project._count?.chatRooms ?? 0} conversations
                     </div>
+                    <Link
+                      href={`/projects/${project.id}/units`}
+                      className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      {project.units?.total
+                        ? `Units: ${project.units.available} of ${project.units.total} available`
+                        : canManage
+                          ? 'Add units and prices'
+                          : 'Units'}
+                      <ChevronRight className="size-3" aria-hidden />
+                    </Link>
                     {project.aliases.length > 0 && (
                       <div className="text-[10px] text-muted-foreground mt-1">
                         Aliases: {project.aliases.join(', ')}
