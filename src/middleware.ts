@@ -1,5 +1,6 @@
 import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
+import { PUBLIC_KEY_RE } from '@/lib/public-key'
 import { createRequestId, withRequestContext } from '@/lib/request-context'
 
 const isPublicRoute = createRouteMatcher([
@@ -11,7 +12,7 @@ const isPublicRoute = createRouteMatcher([
   '/plan/(.*)', '/api/plan/(.*)',
 ])
 
-const KEY_RE = /^[0-9a-f]{32,64}$/i
+const KEY_RE = PUBLIC_KEY_RE
 const cache = new Map<string, { until: number; ancestors: string[] }>()
 
 async function ancestorsFor(origin: string, key: string): Promise<string[]> {

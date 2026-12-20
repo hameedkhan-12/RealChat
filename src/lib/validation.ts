@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PUBLIC_KEY_RE } from '@/lib/public-key'
 
 export const EmailSchema = z.string().trim().toLowerCase().email().max(254)
 export const NameSchema = z.string().trim().min(1).max(120)
@@ -8,7 +9,7 @@ export const PhoneSchema = z
   .transform((s) => s.replace(/[\s().-]/g, ''))
   .refine((s) => /^\+?[0-9]{7,15}$/.test(s), 'INVALID_PHONE')
 
-export const PublicKeySchema = z.string().regex(/^[0-9a-f]{32,64}$/i)
+export const PublicKeySchema = z.string().regex(PUBLIC_KEY_RE)
 export const LocaleSchema = z.enum(['en', 'ar'])
 export const IanaTimezoneSchema = z.string().max(64).refine((tz) => {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true } catch { return false }

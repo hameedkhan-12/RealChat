@@ -3,7 +3,7 @@
   var script = document.currentScript || document.querySelector('script[data-key][src*="embed.js"]');
   if (!script || !script.src) return;
   var key = script.getAttribute('data-key');
-  if (!key || !/^[0-9a-f]{32,64}$/i.test(key)) return;
+  if (!key || !/^(?:[0-9a-f]{32,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(key)) return;
   if (window.__realchatLoaded) return;
   window.__realchatLoaded = true;
 
