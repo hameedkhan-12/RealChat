@@ -15,7 +15,8 @@
     "worker": "node --conditions=react-server --import tsx src/worker/index.ts",
     "worker:migrate": "graphile-worker --schema-only",
     "db:deploy": "node scripts/migrate-deploy.mjs",
-    "preflight": "node --conditions=react-server --import tsx scripts/preflight.ts"
+    "preflight": "node --conditions=react-server --import tsx scripts/preflight.ts",
+    "demo": "node --conditions=react-server --import tsx scripts/demo.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

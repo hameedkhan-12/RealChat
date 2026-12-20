@@ -56,6 +56,28 @@ npx prisma generate
 npm run dev
 ```
 
+### Try it with sample data
+
+Sign up once at http://localhost:3000, then fill your local database with a
+sample real-estate website so every page has something to show:
+
+```bash
+npm run demo
+```
+
+It adds a website called `demo-realty.test` to your account (your own websites
+are not touched) with 4 projects and their units, 10 answers, a chat flow,
+about 44 website and WhatsApp conversations over the last 30 days, leads in
+every pipeline stage, follow-ups (one overdue), site visits (today, tomorrow
+and one waiting for an outcome), unit holds and sales, and a payment plan.
+Pick it in the website switcher at the top of the sidebar.
+
+- `npm run demo -- --reset` deletes the sample website and builds it again with fresh dates.
+- `npm run demo -- --email you@example.com` picks the user when several have signed up (default: the newest).
+- It only runs on a database on this machine. It never runs with `NODE_ENV=production`;
+  for a throwaway remote test database add `--force`.
+- Replies in the sample WhatsApp chats won't send unless a WhatsApp number is connected.
+
 ### Environment Variables
 
 See `.env.example` for all required variables:
