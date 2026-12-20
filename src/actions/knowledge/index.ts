@@ -4,9 +4,9 @@ import { client } from '@/lib/prisma'
 import { requireDomainAccess } from '@/lib/auth'
 import { action } from '@/lib/action'
 import { HttpError } from '@/lib/errors'
-import { logger } from '@/lib/logger'
 import { z } from 'zod'
 import { importKnowledge } from '@/server/imports'
+import { KNOWLEDGE_ROW, listKnowledge, toKnowledgeRow } from '@/server/knowledge'
 
 /**
  * KnowledgeItem vs HelpDesk relationship (documented per R8 acceptance):
@@ -26,10 +26,6 @@ import { importKnowledge } from '@/server/imports'
  * Do not read from both stores in AI paths. Use KnowledgeItem exclusively
  * for AI answer generation.
  */
-
-export type ActionResult<T = unknown> =
-  | { ok: true; data: T }
-  | { ok: false; error: string; status?: number; issues?: { path: string; message: string }[] }
 
 const KnowledgeItemInput = z.object({
   title: z.string().trim().min(1).max(200),
@@ -51,29 +47,11 @@ async function assertProjectInDomain(domainId: string, projectId?: string | null
   return project.id
 }
 
-export const onGetKnowledgeItems = async (domainId: string): Promise<ActionResult> => {
-  console.log('onGetKnowledgeItems called with domainId:', domainId)
-  return action(async () => {
+export const onGetKnowledgeItems = async (domainId: string) =>
+  action(async () => {
     await requireDomainAccess(domainId)
-    const items = await client.knowledgeItem.findMany({
-      where: { domainId },
-      orderBy: { updatedAt: 'desc' },
-      select: {
-        id: true,
-        title: true,
-        content: true,
-        category: true,
-        projectId: true,
-        project: { select: { id: true, name: true } },
-        isActive: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    })
-    console.log('knowledge items found:', items.length)
-    return { items }
+    return { items: await listKnowledge(domainId) }
   })
-}
 
 export const onUpsertKnowledgeItem = async (
   domainId: string,
@@ -85,53 +63,39 @@ export const onUpsertKnowledgeItem = async (
     projectId?: string | null
     isActive: boolean
   }
-): Promise<ActionResult> => {
-  return action(async () => {
+) =>
+  action(async () => {
     await requireDomainAccess(domainId, 'OWNER')
     const parsed = KnowledgeItemInput.parse(input)
     const projectId = await assertProjectInDomain(domainId, parsed.projectId)
+    const data = { title: parsed.title, content: parsed.content, category: parsed.category || null, projectId, isActive: parsed.isActive }
     if (itemId) {
-      const existing = await client.knowledgeItem.findFirst({ where: { id: itemId, domainId } })
-      if (!existing) throw new HttpError(403, 'FORBIDDEN')
-      const item = await client.knowledgeItem.update({
-        where: { id: itemId },
-        data: {
-          title: parsed.title,
-          content: parsed.content,
-          category: parsed.category ?? null,
-          projectId,
-          isActive: parsed.isActive,
-        },
-      })
-      return { ok: true, data: { item } }
-    } else {
-      const item = await client.knowledgeItem.create({
-        data: {
-          domainId,
-          title: parsed.title,
-          content: parsed.content,
-          category: parsed.category ?? null,
-          projectId,
-          isActive: parsed.isActive,
-        },
-      })
-      return { ok: true, data: { item } }
+      const existing = await client.knowledgeItem.findFirst({ where: { id: itemId, domainId }, select: { id: true } })
+      if (!existing) throw new HttpError(404, 'NOT_FOUND')
+      return { item: toKnowledgeRow(await client.knowledgeItem.update({ where: { id: itemId }, data, select: KNOWLEDGE_ROW })) }
     }
+    return { item: toKnowledgeRow(await client.knowledgeItem.create({ data: { ...data, domainId }, select: KNOWLEDGE_ROW })) }
   })
-}
 
-export const onDeleteKnowledgeItem = async (domainId: string, itemId: string): Promise<ActionResult> => {
-  return action(async () => {
+/** OWNER: turn an answer on or off for the AI without touching its text. */
+export const onSetKnowledgeActive = async (domainId: string, itemId: string, isActive: boolean) =>
+  action(async () => {
     await requireDomainAccess(domainId, 'OWNER')
-    const existing = await client.knowledgeItem.findFirst({ where: { id: itemId, domainId } })
-    if (!existing) return { ok: false, error: 'FORBIDDEN', status: 403 }
-    await client.knowledgeItem.delete({ where: { id: itemId } })
-    return { ok: true, data: { id: itemId } }
+    const { count } = await client.knowledgeItem.updateMany({ where: { id: itemId, domainId }, data: { isActive: isActive === true } })
+    if (count === 0) throw new HttpError(404, 'NOT_FOUND')
+    return { id: itemId, isActive: isActive === true }
   })
-}
+
+export const onDeleteKnowledgeItem = async (domainId: string, itemId: string) =>
+  action(async () => {
+    await requireDomainAccess(domainId, 'OWNER')
+    const { count } = await client.knowledgeItem.deleteMany({ where: { id: itemId, domainId } })
+    if (count === 0) throw new HttpError(404, 'NOT_FOUND')
+    return { id: itemId }
+  })
 
 /** OWNER only. Preview (commit false) or apply a knowledge/FAQ CSV, all rows or none. */
-export const onImportKnowledgeItems = async (domainId: string, csv: string, commit: boolean): Promise<ActionResult> =>
+export const onImportKnowledgeItems = async (domainId: string, csv: string, commit: boolean) =>
   action(async () => {
     await requireDomainAccess(domainId, 'OWNER')
     if (typeof csv !== 'string') throw new HttpError(400, 'VALIDATION')

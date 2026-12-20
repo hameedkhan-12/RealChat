@@ -5,7 +5,7 @@ vi.mock('@/lib/prisma', () => {
     user: { findUnique: vi.fn(), create: vi.fn() },
     domain: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     domainMember: { findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn(), delete: vi.fn() },
-    knowledgeItem: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    knowledgeItem: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn(), deleteMany: vi.fn() },
     $transaction: vi.fn(async (cb) => cb({})),
   }
   return { client: mockClient }
@@ -63,21 +63,30 @@ describe('knowledge tenant isolation', () => {
     expect(client.knowledgeItem.update).not.toHaveBeenCalled()
   })
 
-  it('onDeleteKnowledgeItem scopes lookup to authorized domainId', async () => {
+  it('onDeleteKnowledgeItem only deletes inside the authorized domainId', async () => {
     setMember('domain-a')
-    ;(client.knowledgeItem.findFirst as any).mockImplementation(async () => null)
+    ;(client.knowledgeItem.deleteMany as any).mockResolvedValue({ count: 0 })
 
     const { onDeleteKnowledgeItem } = await import('@/actions/knowledge')
-    await onDeleteKnowledgeItem('domain-a', 'item-other-domain')
-    // The lookup must include domainId, proving tenant scoping (IDOR protection)
-    expect(client.knowledgeItem.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ domainId: 'domain-a', id: 'item-other-domain' }) })
-    )
+    const result = await onDeleteKnowledgeItem('domain-a', 'item-other-domain')
+    // The delete itself is scoped by domainId, so another tenant's item is never touched (IDOR protection)
+    expect(client.knowledgeItem.deleteMany).toHaveBeenCalledWith({ where: { id: 'item-other-domain', domainId: 'domain-a' } })
+    expect(result).toMatchObject({ ok: false, error: 'NOT_FOUND' })
+  })
+
+  it('onSetKnowledgeActive only changes items inside the authorized domainId', async () => {
+    setMember('domain-a')
+    ;(client.knowledgeItem.updateMany as any).mockResolvedValue({ count: 1 })
+
+    const { onSetKnowledgeActive } = await import('@/actions/knowledge')
+    const result = await onSetKnowledgeActive('domain-a', 'item-1', false)
+    expect(client.knowledgeItem.updateMany).toHaveBeenCalledWith({ where: { id: 'item-1', domainId: 'domain-a' }, data: { isActive: false } })
+    expect(result).toMatchObject({ ok: true, data: { id: 'item-1', isActive: false } })
   })
 
   it('onUpsertKnowledgeItem creates item scoped to domainId', async () => {
     setMember('domain-a')
-    ;(client.knowledgeItem.create as any).mockResolvedValue({ id: 'item-1', domainId: 'domain-a' })
+    ;(client.knowledgeItem.create as any).mockResolvedValue({ id: 'item-1', title: 'FAQ', content: 'Answer', category: 'Pricing', projectId: null, isActive: true, updatedAt: new Date('2026-12-20T00:00:00Z') })
 
     const { onUpsertKnowledgeItem } = await import('@/actions/knowledge')
     const result = await onUpsertKnowledgeItem('domain-a', null, {

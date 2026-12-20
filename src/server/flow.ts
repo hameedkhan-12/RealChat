@@ -1,6 +1,7 @@
 import 'server-only'
 import { client } from '@/lib/prisma'
 import { Prisma } from '@prisma/client'
+import { FLOW_END } from '@/lib/flow-builder'
 
 export type StepType = 'CHOICE' | 'MULTI_CHOICE' | 'TEXT' | 'NUMBER' | 'EMAIL' | 'PHONE'
 
@@ -184,7 +185,7 @@ export async function advanceFlow(
     nextKey = normalized[currentIndex + 1]?.key ?? null
   }
 
-  if (!nextKey) {
+  if (!nextKey || nextKey === FLOW_END) {
     return { kind: 'complete', answeredStep: current, nextStep: null, completed: true }
   }
   const nextStep = normalized.find((s: FlowStep) => s.key === nextKey) ?? null

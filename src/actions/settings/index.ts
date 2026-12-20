@@ -7,7 +7,9 @@ import { action } from '@/lib/action'
 import { logger } from '@/lib/logger'
 import { z } from 'zod'
 import { csvRow } from '@/lib/csv'
-import { EmailSchema, FlowStepUpsertSchema } from '@/lib/validation'
+import { EmailSchema, FlowStepSaveSchema } from '@/lib/validation'
+import { FlowBuilderError, deleteFlowStep, listBuilderSteps, reorderFlowSteps, saveFlowStep, type FlowStepSave } from '@/server/flow-builder'
+import type { BuilderStep } from '@/lib/flow-builder'
 import { hashToken } from '@/lib/session'
 import { normalizeOrigins } from '@/lib/origins'
 import { DEFAULT_AVAILABILITY_RULES, emptyWeek, rulesFromWeek } from '@/lib/availability'
@@ -639,72 +641,30 @@ export const onUpdateDomainSettings = async (domainId: string, allowedOrigins?: 
 
 /* ============ FLOW STEPS ============ */
 
-export const onGetFlowSteps = async (domainId: string): Promise<ActionResult> => {
-  await requireDomainAccess(domainId)
+async function flowResult(domainId: string, run: () => Promise<BuilderStep[]>, role: 'OWNER' | 'AGENT' = 'OWNER'): Promise<ActionResult<{ steps: BuilderStep[] }>> {
+  await requireDomainAccess(domainId, role)
   try {
-    const steps = await client.flowStep.findMany({
-      where: { domainId, isActive: true },
-      orderBy: { position: 'asc' },
-    })
-    return { ok: true, data: { steps } }
+    return { ok: true, data: { steps: await run() } }
   } catch (error) {
-    logger.error('onGetFlowSteps failed', { error: String(error), domainId })
-    return { ok: false, error: 'Failed to load flow steps', status: 500 }
+    if (error instanceof FlowBuilderError) return { ok: false, error: error.message, status: 400 }
+    logger.error('chat flow change failed', { error: String(error), domainId })
+    return { ok: false, error: 'Could not save the questions. Try again.', status: 500 }
   }
 }
 
-export const onUpsertFlowStep = async (
-  domainId: string,
-  stepId: string | null,
-  input: z.infer<typeof FlowStepUpsertSchema>
-): Promise<ActionResult> => {
-  await requireDomainAccess(domainId, 'OWNER')
-  const parsed = FlowStepUpsertSchema.parse(input)
-  try {
-    if (stepId) {
-      const step = await client.flowStep.findFirst({ where: { id: stepId, domainId } })
-      if (!step) return { ok: false, error: 'FORBIDDEN', status: 403 }
-      const updated = await client.flowStep.update({
-        where: { id: stepId },
-        data: {
-          position: parsed.position,
-          key: parsed.key,
-          type: parsed.type,
-          prompt: parsed.prompt,
-          options: parsed.options,
-          required: parsed.required,
-          mapsTo: parsed.mapsTo,
-          qualificationField: parsed.qualificationField,
-          isActive: parsed.isActive,
-        },
-      })
-      return { ok: true, data: { step: updated } }
-    } else {
-      const step = await client.flowStep.create({
-        data: { domainId, position: parsed.position, key: parsed.key, type: parsed.type, prompt: parsed.prompt, options: parsed.options, required: parsed.required, mapsTo: parsed.mapsTo, qualificationField: parsed.qualificationField, isActive: parsed.isActive },
-      })
-      return { ok: true, data: { step } }
-    }
-  } catch (error) {
-    logger.error('onUpsertFlowStep failed', { error: String(error), domainId })
-    return { ok: false, error: 'Failed to save flow step', status: 500 }
-  }
+/** Every question, switched-off ones included, for the builder. */
+export const onGetFlowSteps = async (domainId: string) => flowResult(domainId, () => listBuilderSteps(domainId), 'AGENT')
+
+export const onUpsertFlowStep = async (domainId: string, stepId: string | null, input: FlowStepSave) => {
+  const parsed = FlowStepSaveSchema.safeParse(input)
+  if (!parsed.success) return { ok: false as const, error: parsed.error.issues[0]?.message ?? 'Check the question.', status: 400 }
+  return flowResult(domainId, () => saveFlowStep(domainId, stepId, parsed.data))
 }
 
-export const onDeleteFlowStep = async (domainId: string, stepId: string): Promise<ActionResult> => {
-  await requireDomainAccess(domainId, 'OWNER')
-  try {
-    const step = await client.flowStep.findFirst({ where: { id: stepId, domainId } })
-    if (!step) return { ok: false, error: 'FORBIDDEN', status: 403 }
-    await client.flowStep.delete({ where: { id: stepId } })
-    return { ok: true, data: { message: 'Flow step deleted' } }
-  } catch (error) {
-    logger.error('onDeleteFlowStep failed', { error: String(error), domainId, stepId })
-    return { ok: false, error: 'Failed to delete flow step', status: 500 }
-  }
-}
+export const onReorderFlowSteps = async (domainId: string, ids: string[]) =>
+  flowResult(domainId, () => reorderFlowSteps(domainId, z.array(z.string().uuid()).max(200).parse(ids)))
 
-
+export const onDeleteFlowStep = async (domainId: string, stepId: string) => flowResult(domainId, () => deleteFlowStep(domainId, stepId))
 
 const VisitorOptionsSchema = z.object({
   startMenuEnabled: z.boolean(),
