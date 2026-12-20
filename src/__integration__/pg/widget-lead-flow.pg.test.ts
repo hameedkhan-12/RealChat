@@ -120,3 +120,52 @@ describe('website lead flow (real PostgreSQL)', () => {
     expect(await client.chatMessage.count({ where: { chatRoomId: roomId, kind: 'CALLBACK_CONFIRMED' } })).toBe(1)
   })
 })
+
+describe('flow answers the visitor types (real PostgreSQL)', () => {
+  afterEach(async () => {
+    await cleanup()
+  })
+
+  async function flowVisitor() {
+    const domain = await seedDomain({ name: 'Typed Answers Realty', publicKey: uid().replace(/-/g, '') })
+    await client.chatBot.create({ data: { domainId: domain.id, startMenuEnabled: false } })
+    await client.realEstateProject.create({ data: { domainId: domain.id, name: 'Skyline Heights', slug: `sky-${uid().slice(0, 6)}`, status: 'ACTIVE' } })
+    await seedFlowStep({ domainId: domain.id, key: 'kind', position: 1, type: 'CHOICE', prompt: 'What are you looking for?', options: [{ label: 'Apartment', value: 'Apartment' }, { label: 'Plot', value: 'Plot' }] })
+    await seedFlowStep({ domainId: domain.id, key: 'project', position: 2, type: 'CHOICE', prompt: 'Which project?', qualificationField: 'PROJECT', options: [{ label: 'Skyline Heights', value: 'Skyline Heights' }, { label: 'Not sure yet', value: 'Not sure yet' }] })
+    await seedFlowStep({ domainId: domain.id, key: 'phone', position: 3, type: 'PHONE', prompt: 'Your number?', mapsTo: 'PHONE' })
+    const res = await session(jsonReq('http://localhost/api/widget/session', { key: domain.publicKey, idempotencyKey: uid() }, { 'sec-fetch-site': 'same-origin' }))
+    const json = await res.json()
+    const token = json.sessionToken as string
+    await send(token, { kind: 'CONSENT', accepted: true })
+    return { domain, token, roomId: json.chatRoomId as string }
+  }
+  const answer = (token: string, stepKey: string, value: string) =>
+    send(token, { kind: 'FLOW_ANSWER', stepKey, answer: value, idempotencyKey: uid() }).then((r) => r.json())
+
+  it('accepts a typed choice in any case, explains a wrong one, and allows "Not sure yet" on the project question', async () => {
+    const { token, roomId } = await flowVisitor()
+
+    await expect(answer(token, 'kind', 'a flat maybe')).resolves.toMatchObject({ ok: true, invalid: true, hint: 'Please choose one of the options.', currentStep: { key: 'kind' } })
+    await expect(answer(token, 'kind', 'apartment')).resolves.toMatchObject({ ok: true, currentStep: { key: 'project' } })
+    expect(await client.customerResponses.findUnique({ where: { roomId_stepKey: { roomId, stepKey: 'kind' } } })).toMatchObject({ answered: 'Apartment' })
+    // A retry of the same answer typed differently is the same answer, not a conflict.
+    await expect(answer(token, 'kind', 'APARTMENT')).resolves.toMatchObject({ ok: true })
+
+    await expect(answer(token, 'project', 'not sure yet')).resolves.toMatchObject({ ok: true, currentStep: { key: 'phone' } })
+    expect((await client.chatRoom.findUniqueOrThrow({ where: { id: roomId } })).projectId).toBeNull()
+
+    await expect(answer(token, 'phone', 'abc')).resolves.toMatchObject({ invalid: true, hint: expect.stringMatching(/phone number/) })
+    const reload = await (await messages(new Request('http://localhost/api/widget/messages', { headers: auth(token) }))).json()
+    expect(reload).toMatchObject({ currentStepKey: 'phone', currentStepOptions: [] })
+    await expect(answer(token, 'phone', ' 0300 1234567 ')).resolves.toMatchObject({ ok: true, flowCompleted: true })
+  })
+
+  it('names the project when the visitor picks one, and returns the open question choices on reload', async () => {
+    const { token, roomId } = await flowVisitor()
+    await answer(token, 'kind', '1')
+    const reload = await (await messages(new Request('http://localhost/api/widget/messages', { headers: auth(token) }))).json()
+    expect(reload.currentStepOptions).toEqual(['Skyline Heights', 'Not sure yet'])
+    await expect(answer(token, 'project', 'skyline heights')).resolves.toMatchObject({ ok: true })
+    expect((await client.chatRoom.findUniqueOrThrow({ where: { id: roomId }, include: { project: true } })).project?.name).toBe('Skyline Heights')
+  })
+})

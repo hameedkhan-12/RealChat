@@ -5,7 +5,7 @@ import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { requireWidgetSession } from '@/lib/widget-auth'
 import { MessageBody } from '@/lib/validation'
 import { logger } from '@/lib/logger'
-import { advanceFlow, getFlowStepsForTx, type FlowAnswer, type FlowStep } from '@/server/flow'
+import { advanceFlow, flowAnswerHint, getFlowStepsForTx, resolveFlowAnswer, type FlowAnswer, type FlowStep } from '@/server/flow'
 import { generateGroundedAnswer } from '@/server/ai-answer'
 import { retrieveKnowledge } from '@/server/knowledge-retrieval'
 import { findActiveProjectByAnswer } from '@/server/projects'
@@ -80,8 +80,6 @@ export const POST = handle(async (req: Request): Promise<Response> => {
       const stepKey = (input.stepKey ?? '').trim()
       if (!stepKey) throw new HttpError(400, 'MISSING_STEP_KEY')
 
-      const normalizedAnswer = normalizeFlowAnswer(input.answer)
-
       const result = await client
         .$transaction(async (tx): Promise<FlowAnswerResult> => {
           // Lock the conversation row before reading any authoritative state.
@@ -112,6 +110,13 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           if (lockedRoom.status !== 'BOT') throw new HttpError(403, 'NOT_IN_BOT_MODE')
           if (!lockedRoom.consentAt) throw new HttpError(403, 'CONSENT_REQUIRED')
 
+          // The answer in its stored form: "apartment", "Apartment " and "1"
+          // all mean the option Apartment. Compared and saved in this form.
+          const steps = await getFlowStepsForTx(tx, room.domainId)
+          const stepDef = steps.find((s) => s.key === stepKey) ?? null
+          const answer = stepDef ? resolveFlowAnswer(stepDef, input.answer as FlowAnswer) : (input.answer as FlowAnswer)
+          const normalizedAnswer = normalizeFlowAnswer(answer)
+
           // Idempotency: the answer uniqueness constraint is (roomId, stepKey).
           // A replay of the same answer must not advance the flow again.
           const existing = await tx.customerResponses.findUnique({
@@ -126,9 +131,6 @@ export const POST = handle(async (req: Request): Promise<Response> => {
               throw new HttpError(409, 'STALE_SUBMISSION')
             }
 
-            const steps = lockedRoom.currentStepKey
-              ? await getFlowStepsForTx(tx, room.domainId)
-              : []
             const currentStep = lockedRoom.currentStepKey
               ? (steps.find((s) => s.key === lockedRoom.currentStepKey) ?? null)
               : null
@@ -150,8 +152,6 @@ export const POST = handle(async (req: Request): Promise<Response> => {
 
           if (!lockedRoom.currentStepKey) throw new HttpError(400, 'NO_ACTIVE_STEP')
 
-          // Load the active flow only for this room's tenant.
-          const steps = await getFlowStepsForTx(tx, room.domainId)
           const currentStep = steps.find((s) => s.key === lockedRoom.currentStepKey) ?? null
           if (!currentStep) {
             logFlowConfigurationChanged(room, lockedRoom.currentStepKey, steps.length, 'answer')
@@ -167,7 +167,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
             tx,
             room.domainId,
             lockedRoom.currentStepKey,
-            input.answer as FlowAnswer,
+            answer,
             steps
           )
 
@@ -181,6 +181,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
             return {
               kind: 'invalid',
               step: toStepPayload(flowResult.nextStep),
+              hint: flowAnswerHint(currentStep),
               savedAnswer: null,
               flowCompleted: false,
               roomStatus: lockedRoom.status,
@@ -196,13 +197,14 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           // unknown, archived, unpublished or cross-tenant project is rejected
           // before any answer is persisted.
           let selectedProjectId: string | null = null
-          if (answeredStep.qualificationField === 'PROJECT' && input.answer != null) {
-            const projectAnswer = Array.isArray(input.answer)
-              ? String(input.answer[0] ?? '')
-              : String(input.answer)
+          if (answeredStep.qualificationField === 'PROJECT' && answer != null) {
+            const projectAnswer = Array.isArray(answer) ? String(answer[0] ?? '') : String(answer)
             const project = await findActiveProjectByAnswer(room.domainId, projectAnswer, tx)
-            if (!project) throw new HttpError(422, 'PROJECT_UNAVAILABLE')
-            selectedProjectId = project.id
+            // An answer that is one of the question's own options but not a
+            // project ("Not sure yet") is fine: it just links no project.
+            const isOwnOption = (answeredStep.options ?? []).some((o) => o.value === projectAnswer)
+            if (!project && !isOwnOption) throw new HttpError(422, 'PROJECT_UNAVAILABLE')
+            selectedProjectId = project?.id ?? null
           }
 
           // Persist the answer against the step that was actually answered.
@@ -218,7 +220,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           })
 
           // Apply mapsTo from the ANSWERED step, never the next step.
-          if (answeredStep.mapsTo !== 'NONE' && input.answer != null) {
+          if (answeredStep.mapsTo !== 'NONE' && answer != null) {
             const val = normalizedAnswer as string
             const updateData: Record<string, string> = {}
             if (answeredStep.mapsTo === 'NAME') updateData.name = val
@@ -232,7 +234,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           // original questionnaire history stays immutable and distinguishable
           // from later agent edits.
           const qualificationColumn = qualificationColumnFor(answeredStep.qualificationField)
-          if (qualificationColumn && input.answer != null && normalizedAnswer) {
+          if (qualificationColumn && answer != null && normalizedAnswer) {
             const fieldValue = { [qualificationColumn]: normalizedAnswer }
             await tx.leadQualification.upsert({
               where: { roomId: room.id },
@@ -275,7 +277,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
             return {
               kind: 'step',
               step: toStepPayload(nextStep),
-              savedAnswer: { stepKey, answer: input.answer },
+              savedAnswer: { stepKey, answer },
               flowCompleted: false,
               roomStatus: lockedRoom.status,
               botMessageId: botMsg.id,
@@ -310,7 +312,7 @@ export const POST = handle(async (req: Request): Promise<Response> => {
           return {
             kind: 'complete',
             step: null,
-            savedAnswer: { stepKey, answer: input.answer },
+            savedAnswer: { stepKey, answer },
             flowCompleted: true,
             roomStatus: lockedRoom.status,
             botMessageId: null,
@@ -335,6 +337,8 @@ export const POST = handle(async (req: Request): Promise<Response> => {
         return NextResponse.json({
           ok: true,
           flowCompleted: false,
+          invalid: true,
+          hint: result.hint,
           currentStep: result.step ?? undefined,
           room: { status: result.roomStatus },
           messages: [],
@@ -585,6 +589,7 @@ type FlowAnswerResult =
   | {
       kind: 'invalid'
       step: FlowStepPayload
+      hint: string
       savedAnswer: null
       flowCompleted: false
       roomStatus: string

@@ -25,6 +25,8 @@ export type Strings = {
   callbackName: string
   callbackPhone: string
   callbackSubmit: string
+  startChat: string
+  noProblem: string
 }
 
 export const STRINGS: Record<Lang, Strings> = {
@@ -53,6 +55,8 @@ export const STRINGS: Record<Lang, Strings> = {
     callbackName: 'Your name',
     callbackPhone: 'Phone number',
     callbackSubmit: 'Call me back',
+    startChat: 'Start chat',
+    noProblem: 'No problem! Ask me anything about our projects.',
   },
   ar: {
     welcome: 'مرحباً! كيف يمكننا مساعدتك اليوم؟',
@@ -79,6 +83,8 @@ export const STRINGS: Record<Lang, Strings> = {
     callbackName: 'اسمك',
     callbackPhone: 'رقم الهاتف',
     callbackSubmit: 'اتصلوا بي',
+    startChat: 'ابدأ المحادثة',
+    noProblem: 'لا مشكلة! اسألني أي شيء عن مشاريعنا.',
   },
 }
 

@@ -8,6 +8,8 @@ import Pusher from 'pusher-js'
 import { CHANNEL, type MessageCreatedEvent, type RoomUpdatedEvent } from '@/lib/conversation-events'
 import { widgetStorageKey } from '@/lib/widget-storage'
 
+const REALTIME_AVAILABLE = Boolean(process.env.NEXT_PUBLIC_PUSHER_KEY && process.env.NEXT_PUBLIC_PUSHER_CLUSTER)
+
 type Brand = WidgetConfigResponse['brand']
 type WidgetConfig = WidgetConfigResponse
 type ChatStatus = 'BOT' | 'WAITING_AGENT' | 'LIVE' | 'CLOSED'
@@ -44,7 +46,7 @@ type UseChatBotReturn = {
   handleSendMessage: (values: { content?: string }) => void
   onSelectOption: (option: string) => void
   onBookSlot: (dateStr: string, slotTime: string) => void
-  onRestartChat: () => void
+  onRestartChat: (message?: string) => void
   onChats: ChatMessageType[]
   register: any
   onAiTyping: boolean
@@ -82,6 +84,8 @@ type UseChatBotReturn = {
   flow: any[]
   locale: string
   realtimeConnected: boolean
+  /** False when Pusher is not configured: replies then arrive by polling. */
+  realtimeAvailable: boolean
   bookingOpen: boolean
   bookingLoading: boolean
   bookingError: string | null
@@ -101,6 +105,7 @@ type SessionRestorePayload = {
   consentGiven?: boolean
   status?: ChatStatus
   currentStepKey?: string | null
+  currentStepOptions?: string[]
   flowCompleted?: boolean
 }
 
@@ -118,6 +123,17 @@ type ServerMessage = {
  *  - An optimistic visitor bubble (no id) is dropped once the persisted copy
  *    with the same content arrives, so an event + HTTP response cannot create
  *    a duplicate. */
+/**
+ * Messages loaded from the server carry no buttons. Put the open question's
+ * choices back on the newest bot message when it is the last thing said.
+ */
+function withOpenQuestionOptions(messages: ChatMessageType[], options: string[] | null): ChatMessageType[] {
+  if (!options) return messages
+  const last = messages[messages.length - 1]
+  if (!last || last.role !== 'assistant' || last.options?.length || last.widget) return messages
+  return [...messages.slice(0, -1), { ...last, options }]
+}
+
 function mergeServerMessages(previous: ChatMessageType[], incoming: ServerMessage[]): ChatMessageType[] {
   const normalized = incoming
     .filter((m) => m && m.id)
@@ -477,7 +493,8 @@ export const useChatBot = ({
           if (data.ok && data.messages && !cancelled) {
             if (data.status) setStatus(data.status)
             if ('currentStepKey' in data) setCurrentStepKey(data.currentStepKey ?? null)
-            setOnChats((prev) => mergeServerMessages(prev, data.messages))
+            const options = data.currentStepKey && data.currentStepOptions?.length ? data.currentStepOptions : null
+            setOnChats((prev) => withOpenQuestionOptions(mergeServerMessages(prev, data.messages), options))
           }
         }
       } catch {
@@ -513,7 +530,8 @@ export const useChatBot = ({
       if (data.status) setStatus(data.status)
       if ('currentStepKey' in data) setCurrentStepKey(data.currentStepKey ?? null)
       if (Array.isArray(data.messages)) {
-        setOnChats((prev) => mergeServerMessages(prev, data.messages!))
+        const options = data.currentStepKey && data.currentStepOptions?.length ? data.currentStepOptions : null
+        setOnChats((prev) => withOpenQuestionOptions(mergeServerMessages(prev, data.messages!), options))
       }
     } catch {
       // Non-fatal; the message is persisted in the DB and will appear on the
@@ -591,6 +609,17 @@ export const useChatBot = ({
     }
   }, [chatRoomId, sessionToken, reconcileFromServer])
 
+  /*
+   * Without a live connection (Pusher not configured, or down), poll while a
+   * person may be replying so agent messages still reach the visitor.
+   */
+  useEffect(() => {
+    if (realtimeConnected || !chatRoomId || !sessionToken || !botOpened) return
+    if (status !== 'WAITING_AGENT' && status !== 'LIVE') return
+    const timer = window.setInterval(() => void reconcileFromServer(), 5000)
+    return () => window.clearInterval(timer)
+  }, [realtimeConnected, chatRoomId, sessionToken, botOpened, status, reconcileFromServer])
+
   const notifyResize = useCallback(() => {
     if (typeof window === 'undefined' || !window.parent || window.parent === window) return
     const position =
@@ -601,11 +630,6 @@ export const useChatBot = ({
   useEffect(() => {
     notifyResize()
   }, [notifyResize])
-
-  const buildInitialMessages = (bot: Brand | undefined): ChatMessageType[] => {
-    const welcome = bot?.welcomeMessage || config?.brand.welcomeMessage || 'Hi! How can we help you today?'
-    return [{ role: 'assistant', content: welcome }]
-  }
 
   const sendMessage = useCallback(
     async (text: string, answer?: string | null) => {
@@ -662,6 +686,22 @@ export const useChatBot = ({
           return
         }
 
+        // Not accepted (a typed answer that matches no option, a bad phone
+        // number): keep what they typed and ask again with a short hint.
+        if (data.invalid) {
+          const now = new Date().toISOString()
+          setOnChats((prev) => [
+            ...prev,
+            {
+              role: 'assistant',
+              content: data.hint || 'Please choose one of the options.',
+              createdAt: now,
+              options: Array.isArray(data.currentStep?.options) ? data.currentStep.options : [],
+            },
+          ])
+          return
+        }
+
         // The server response is authoritative for the next step.
         if (data.currentStep) {
           setCurrentStepKey(data.currentStep.key)
@@ -674,6 +714,7 @@ export const useChatBot = ({
               id: serverBotId,
               role: 'assistant',
               content: data.currentStep.question,
+              createdAt: new Date().toISOString(),
               options: Array.isArray(data.currentStep.options) ? data.currentStep.options : [],
             }
             setOnChats((prev) => {
@@ -696,6 +737,7 @@ export const useChatBot = ({
           const actionsMsg: ChatMessageType = {
             role: 'assistant',
             content: 'Thank you! How would you like to proceed?',
+            createdAt: new Date().toISOString(),
             widget: 'chat-ended',
             widgetData: { actions: data.actions ?? [] },
           }
@@ -833,8 +875,12 @@ export const useChatBot = ({
   const onBookSlot = () => {
     void openBooking()
   }
-  const onRestartChat = () => {
-    if (currentBot) setOnChats(buildInitialMessages(currentBot))
+  /** "No thanks" on the next-step buttons: hide them and invite a question. Keeps the conversation. */
+  const onRestartChat = (message = 'No problem! Ask me anything about our projects.') => {
+    setOnChats((prev) => [
+      ...prev.map((m) => (m.widget === 'chat-ended' ? { ...m, widget: undefined } : m)),
+      { role: 'assistant', content: message, createdAt: new Date().toISOString() },
+    ])
   }
 
   const sendQuestion = useCallback(
@@ -1083,6 +1129,7 @@ export const useChatBot = ({
     flow,
     locale,
     realtimeConnected,
+    realtimeAvailable: REALTIME_AVAILABLE,
     bookingOpen,
     bookingLoading,
     bookingError,

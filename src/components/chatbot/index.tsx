@@ -70,7 +70,8 @@ function renderMessage(
   bookingEnabled: boolean,
   handoffEnabled: boolean,
   strings: any,
-  primary: string
+  primary: string,
+  active: boolean
 ) {
   return (
     <div key={i} className={isUser ? 'flex justify-end' : 'flex justify-start'}>
@@ -85,8 +86,11 @@ function renderMessage(
               <button
                 key={j}
                 type="button"
+                // Only the question being asked now can be answered; earlier
+                // ones stay visible but can't send an answer to the wrong step.
+                disabled={!active}
                 onClick={() => onSelectOption(o)}
-                className={optionCls}
+                className={`${optionCls} disabled:cursor-default disabled:opacity-40`}
                 style={{ borderColor: primary, color: primary }}
               >
                 {o}
@@ -98,7 +102,7 @@ function renderMessage(
           <div className="mt-3 flex gap-2">
             {bookingEnabled && (
               <button type="button" onClick={onBookSlot} className="px-3 py-1.5 text-xs rounded border border-neutral-300 hover:bg-neutral-50">
-                {strings.bookACall || 'Book a call'}
+                {strings.bookAVisit || 'Book a visit'}
               </button>
             )}
             {handoffEnabled && (
@@ -111,9 +115,9 @@ function renderMessage(
             </button>
           </div>
         )}
-        {m.role === 'assistant' && (
+        {m.role === 'assistant' && m.createdAt && (
           <div className="text-[10px] text-neutral-400 mt-0.5 self-end">
-            {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </div>
         )}
       </div>
@@ -128,7 +132,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
     consentGiven, consentPending, currentStepKey, requestHandoff, status, acceptConsent,
     sendMessage, sendQuestion, errors, turnstileSiteKey, turnstileResetSignal,
     onTurnstileToken, onTurnstileExpired, onTurnstileError, retrySession,
-    flow, locale, realtimeConnected,
+    flow, locale, realtimeConnected, realtimeAvailable,
     bookingOpen, bookingLoading, bookingError, bookingSlots, bookingSelected,
     bookingSubmitting, bookingConfirmed, closeBooking, selectBookingSlot, submitBooking,
     openBooking, startFlow, startMenuVisible, callbackOffered, callbackSubmitting, requestCallback,
@@ -202,6 +206,24 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
     ;(window as any).turnstile?.reset(turnstileWidgetId)
   }, [turnstileResetSignal, turnstileWidgetId])
 
+  // The question being asked now: the newest bot message with options, while
+  // the visitor has not answered it yet and the questionnaire is still on.
+  let activeOptionsIndex = -1
+  for (let i = onChats.length - 1; i >= 0; i--) {
+    const m = onChats[i] as ChatMessageType
+    if (m.role === 'user') break
+    if (m.options?.length) { activeOptionsIndex = i; break }
+  }
+  if (!currentStepKey || status !== 'BOT') activeOptionsIndex = -1
+
+  // Keep the newest message in view as the conversation grows.
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const lastMessage = onChats[onChats.length - 1]
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [onChats.length, lastMessage?.widget, onAiTyping, errors, startMenuVisible, callbackOffered, expanded])
+
   if (botOpened && consentRequired) {
     return (
       <div
@@ -226,7 +248,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
               className="flex-1"
               disabled={loading || !sessionToken || consentPending}
             >
-              {loading || consentPending ? '…' : strings.connectLiveAgentShort || 'Accept'}
+              {loading || consentPending ? '…' : strings.startChat}
             </Button>
             <Button variant="outline" onClick={onOpenChatBot} className="flex-1">
               {strings.noThanks || 'No thanks'}
@@ -396,7 +418,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                       ? 'Connected to an agent'
                       : status === 'CLOSED'
                         ? 'Conversation closed'
-                        : !realtimeConnected
+                        : realtimeAvailable && !realtimeConnected
                           ? 'Reconnecting…'
                           : strings.online || 'Online'}
                 </p>
@@ -413,12 +435,11 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 scroll-smooth relative">
+            <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3 scroll-smooth relative">
               {loading && <div className="text-[12px] text-neutral-500">Loading…</div>}
               {!loading && onChats.length === 0 && (
                 <div className="text-[12px] text-neutral-500 text-center mt-10">{welcome}</div>
               )}
-              {errors && <div className="text-[12px] text-red-500 text-center mt-4">{errors}</div>}
               {onChats.map((m, i) => {
                 const isUser = m.role === 'user'
                 return renderMessage(
@@ -429,12 +450,13 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                   optionCls,
                   onSelectOption,
                   () => onBookSlot('', ''),
-                  onRestartChat,
+                  () => onRestartChat(strings.noProblem),
                   requestHandoff,
                   bookingEnabled,
                   handoffEnabled,
                   strings,
-                  primary
+                  primary,
+                  i === activeOptionsIndex
                 )
               })}
               {startMenuVisible && (
@@ -494,6 +516,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                   <div className="bg-[#F3F4F6] px-4 py-3 rounded-2xl rounded-tl-xs text-sm text-[#18181B]">{botName} is typing…</div>
                 </div>
               )}
+              {errors && <div role="alert" className="text-[12px] text-red-500 text-center">{errors}</div>}
             </div>
 
             {status === 'CLOSED' ? (
