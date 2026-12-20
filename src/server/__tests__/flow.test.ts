@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { advanceFlow, getFlowSteps } from '@/server/flow'
+import { advanceFlow, flowAnswerHint, getFlowSteps, resolveFlowAnswer, type FlowStep } from '@/server/flow'
 import { client } from '@/lib/prisma'
 
 vi.mock('@/lib/prisma', () => ({
@@ -115,5 +115,46 @@ describe('getFlowSteps', () => {
     expect(steps.length).toBe(3)
     expect((steps[0] as any).key).toBe('step1')
     expect((steps[1] as any).key).toBe('step2')
+  })
+})
+
+describe('resolveFlowAnswer', () => {
+  const step = (patch: Partial<FlowStep>): FlowStep => ({
+    id: 'x', key: 'k', type: 'CHOICE', prompt: 'Q?', required: true, mapsTo: 'NONE', qualificationField: 'NONE',
+    options: [{ label: 'Apartment', value: 'Apartment' }, { label: 'Shop or office', value: 'shop' }],
+    ...patch,
+  })
+
+  it('reads a typed choice in any case, spacing or by its number', () => {
+    const s = step({})
+    expect(resolveFlowAnswer(s, 'apartment')).toBe('Apartment')
+    expect(resolveFlowAnswer(s, '  SHOP   or office ')).toBe('shop')
+    expect(resolveFlowAnswer(s, 'Shop')).toBe('shop')
+    expect(resolveFlowAnswer(s, '2')).toBe('shop')
+    expect(resolveFlowAnswer(s, ['apartment'])).toBe('Apartment')
+  })
+
+  it('leaves an answer that matches nothing for validation to reject', async () => {
+    const s = step({})
+    expect(resolveFlowAnswer(s, 'maybe a flat')).toBe('maybe a flat')
+    expect(resolveFlowAnswer(s, '9')).toBe('9')
+    vi.mocked(client.flowStep.findMany).mockResolvedValue([])
+    const r = await advanceFlow(client, 'd1', 'k', resolveFlowAnswer(s, 'maybe'), [s])
+    expect(r.answeredStep).toBeNull()
+    const ok = await advanceFlow(client, 'd1', 'k', resolveFlowAnswer(s, 'APARTMENT'), [s])
+    expect(ok.completed).toBe(true)
+  })
+
+  it('matches several choices and trims text', () => {
+    expect(resolveFlowAnswer(step({ type: 'MULTI_CHOICE' }), 'apartment, shop or office')).toEqual(['Apartment', 'shop'])
+    expect(resolveFlowAnswer(step({ type: 'TEXT', options: null }), '  Ali  ')).toBe('Ali')
+    expect(resolveFlowAnswer(step({ type: 'EMAIL', options: null }), ' Ali@Example.com ')).toBe('ali@example.com')
+    expect(resolveFlowAnswer(step({ type: 'TEXT', options: null }), null)).toBeNull()
+  })
+
+  it('says what to fix for each kind of question', () => {
+    expect(flowAnswerHint(step({}))).toMatch(/choose one/)
+    expect(flowAnswerHint(step({ type: 'PHONE', options: null }))).toMatch(/phone number/)
+    expect(flowAnswerHint(step({ type: 'EMAIL', options: null }))).toMatch(/email/)
   })
 })

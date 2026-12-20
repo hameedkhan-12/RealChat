@@ -12,12 +12,24 @@ export const GET = handle(async (req: Request) => {
   // Closed conversations cannot receive new messages or be fetched
   if (room.status === 'CLOSED') throw new HttpError(409, 'ROOM_CLOSED')
 
-  const messages = await client.chatMessage.findMany({
-    where: { chatRoomId: room.id },
-    orderBy: { createdAt: 'asc' },
-    take: 200,
-    select: { id: true, senderType: true, message: true, createdAt: true },
-  })
+  const [messages, step] = await Promise.all([
+    client.chatMessage.findMany({
+      where: { chatRoomId: room.id },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      select: { id: true, senderType: true, message: true, createdAt: true },
+    }),
+    // The open question's choices, so a reloaded chat still shows its buttons.
+    room.status === 'BOT' && room.currentStepKey
+      ? client.flowStep.findFirst({
+          where: { domainId: room.domainId, key: room.currentStepKey, isActive: true },
+          select: { options: true },
+        })
+      : null,
+  ])
+  const currentStepOptions = Array.isArray(step?.options)
+    ? (step.options as Array<{ value?: unknown }>).map((o) => String(o?.value ?? '')).filter(Boolean)
+    : []
 
   return NextResponse.json(
     {
@@ -26,6 +38,7 @@ export const GET = handle(async (req: Request) => {
       status: room.status,
       consentGiven: Boolean(room.consentAt),
       currentStepKey: room.currentStepKey,
+      currentStepOptions,
       flowCompleted: room.flowCompletedAt != null,
       messages: messages.map((m) => ({
         id: m.id,

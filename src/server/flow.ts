@@ -65,6 +65,63 @@ function normalizeStep(s: {
   }
 }
 
+const squash = (v: string) => v.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** The option a typed or tapped answer means: its value, its label, any case, or its number ("2"). */
+function matchOption(options: NonNullable<FlowStep['options']>, raw: string) {
+  const needle = squash(raw)
+  if (!needle) return null
+  const exact = options.find((o) => o.value === raw)
+  if (exact) return exact
+  const byText = options.find((o) => squash(o.value) === needle || squash(o.label) === needle)
+  if (byText) return byText
+  const n = /^\d{1,2}$/.test(needle) ? Number(needle) : 0
+  return n >= 1 && n <= options.length ? options[n - 1] : null
+}
+
+/**
+ * Turns what the visitor sent into the stored form of the answer: a choice
+ * typed in any case, or by its number, becomes that option's value; text is
+ * trimmed. Anything that matches no option is returned as sent, so validation
+ * still rejects it.
+ */
+export function resolveFlowAnswer(step: FlowStep, answer: FlowAnswer): FlowAnswer {
+  if (answer === undefined || answer === null || typeof answer === 'boolean') return answer
+  if (typeof answer === 'number') return answer
+  const options = step.options ?? []
+  if ((step.type === 'CHOICE' || step.qualificationField === 'PROJECT') && options.length) {
+    const one = Array.isArray(answer) ? (answer.length === 1 ? answer[0] : null) : answer
+    if (one == null) return answer
+    return matchOption(options, one)?.value ?? one.trim()
+  }
+  if (step.type === 'MULTI_CHOICE' && options.length) {
+    const parts = Array.isArray(answer) ? answer : answer.split(',')
+    const matched = parts.map((p) => matchOption(options, p))
+    return matched.every(Boolean) ? [...new Set(matched.map((o) => o!.value))] : answer
+  }
+  if (Array.isArray(answer)) return answer
+  const text = answer.trim()
+  return step.type === 'EMAIL' ? text.toLowerCase() : text
+}
+
+/** What to tell the visitor when an answer is not accepted. */
+export function flowAnswerHint(step: FlowStep): string {
+  switch (step.type) {
+    case 'CHOICE':
+      return 'Please choose one of the options.'
+    case 'MULTI_CHOICE':
+      return 'Please choose from the options.'
+    case 'EMAIL':
+      return 'Please enter a valid email address, like name@example.com.'
+    case 'PHONE':
+      return 'Please enter a valid phone number, like 0300 1234567.'
+    case 'NUMBER':
+      return 'Please enter a number.'
+    default:
+      return 'Please type your answer.'
+  }
+}
+
 function isValidAnswer(step: FlowStep, answer: FlowAnswer): boolean {
   if (answer === undefined || answer === null) return true // absence handled by required check
   const values = Array.isArray(answer) ? answer : [String(answer)]
