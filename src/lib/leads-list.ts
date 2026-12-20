@@ -17,6 +17,8 @@ export type LeadFilters = {
 }
 
 export const LEADS_PAGE = 50
+/** Cards loaded per pipeline column; "Show more" pages with LEADS_PAGE. */
+export const PIPELINE_PER_STAGE = 25
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

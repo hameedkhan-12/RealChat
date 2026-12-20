@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { client } from '@/lib/prisma'
-import { listLeads } from '@/server/leads/list'
+import { listLeads, loadPipeline } from '@/server/leads/list'
 import { parseLeadFilters } from '@/lib/leads-list'
 import { uid, seedDomain, seedCustomer, seedRoom, seedLead, seedUser, cleanup } from './seed'
 
@@ -60,5 +60,23 @@ describe('leads list (real PostgreSQL)', () => {
 
     // Paging continues where the last page ended.
     expect((await listLeads(domain.id, me.id, filters(), 2, NOW)).rows.map((r) => r.id)).toEqual([usman.id])
+  })
+
+  it('loads the pipeline board: a few leads per stage, latest activity first, with filters', async () => {
+    const domain = await seedDomain()
+    const me = await seedUser({ fullname: 'Hameed Khan' })
+    const a = await lead(domain.id, 'A', { status: 'QUALIFIED', agent: me.id, activity: '2026-12-18T08:00:00Z' })
+    const b = await lead(domain.id, 'B', { status: 'QUALIFIED', activity: '2026-12-19T08:00:00Z' })
+    const c = await lead(domain.id, 'C', { status: 'QUALIFIED', activity: '2026-12-17T08:00:00Z' })
+    const n = await lead(domain.id, 'N', { status: 'NEW', agent: me.id, activity: '2026-12-16T08:00:00Z' })
+
+    const board = await loadPipeline(domain.id, me.id, filters(), 2, NOW)
+    expect(board.rows.map((r) => r.id)).toEqual([n.id, b.id, a.id])
+    expect(board).toMatchObject({ total: 4, stageCounts: { QUALIFIED: 3, NEW: 1 } })
+    expect(c.id).not.toBe(a.id) // the third qualified lead waits for "Show more"
+
+    const mine = await loadPipeline(domain.id, me.id, filters({ agent: 'me' }), 2, NOW)
+    expect(mine.rows.map((r) => r.id)).toEqual([n.id, a.id])
+    expect(mine.stageCounts).toEqual({ QUALIFIED: 1, NEW: 1 })
   })
 })

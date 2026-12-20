@@ -4,6 +4,8 @@ import { client } from '@/lib/prisma'
 import { requireDomainAccess, requireResourceAccess, requireUser, getSignedInClerk } from '@/lib/auth'
 import { action } from '@/lib/action'
 import { logger } from '@/lib/logger'
+import { z } from 'zod'
+import { setAppointmentOutcome } from '@/server/bookings/appointments'
 
 export type ActionResult<T = unknown> =
   | { ok: true; data: T }
@@ -184,3 +186,16 @@ export const getUserAppointments = async (): Promise<ActionResult> => {
     return { ok: false, error: 'Failed to load appointments', status: 500 }
   }
 }
+
+/** Mark a visit visited, no-show or cancelled. Any member of the website may. */
+export const onSetAppointmentOutcome = async (domainId: string, bookingId: string, outcome: 'COMPLETED' | 'NO_SHOW' | 'CANCELLED') =>
+  action(async () => {
+    const { user, membership } = await requireDomainAccess(z.string().uuid().parse(domainId))
+    return setAppointmentOutcome({
+      domainId,
+      bookingId: z.string().uuid().parse(bookingId),
+      outcome: z.enum(['COMPLETED', 'NO_SHOW', 'CANCELLED']).parse(outcome),
+      actorUserId: user.id,
+      role: membership.role,
+    })
+  })
