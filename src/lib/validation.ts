@@ -296,15 +296,20 @@ export const FlowStepOptionSchema = z.object({
   nextStepKey: z.string().trim().min(1).max(60).optional(),
 })
 
-export const FlowStepUpsertSchema = z.object({
-  position: z.number().int().min(1).max(1000),
-  key: z.string().trim().min(1).max(60),
+/** What the chat-flow builder sends. Keys, positions and option values are decided on the server. */
+export const FlowStepSaveSchema = z.object({
+  prompt: z.string().trim().min(1, 'Write the question.').max(2000),
   type: FlowStepTypeSchema,
-  prompt: z.string().trim().min(1).max(2000),
-  options: z.array(FlowStepOptionSchema).max(50),
+  options: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(200),
+        nextStepKey: z.string().trim().min(1).max(60).optional(),
+      }),
+    )
+    .max(50),
   required: z.boolean(),
-  mapsTo: FlowStepMapsToSchema,
-  qualificationField: FlowStepQualificationFieldSchema.default('NONE'),
+  saveAs: z.enum(['NONE', 'NAME', 'EMAIL', 'PHONE', 'PROJECT', 'PROPERTY_TYPE', 'BUDGET', 'PURPOSE', 'TIMELINE', 'CONTACT_PREFERENCE']),
   isActive: z.boolean(),
 })
 

@@ -93,6 +93,17 @@ describe('advanceFlow', () => {
   })
 })
 
+describe('advanceFlow: "End the questions"', () => {
+  it('finishes the questions when the picked answer says so', async () => {
+    const steps = [{ ...baseSteps[0], options: [{ label: 'Just browsing', value: 'Just browsing', nextStepKey: '__end' }, { label: 'Buy', value: 'Buy' }] }, ...baseSteps.slice(1)]
+    vi.mocked(client.flowStep.findMany).mockResolvedValue(steps as any)
+    const ended = await advanceFlow(client, 'd1', 'step1', 'Just browsing')
+    expect(ended).toMatchObject({ kind: 'complete', completed: true, nextStep: null, answeredStep: expect.objectContaining({ key: 'step1' }) })
+    const next = await advanceFlow(client, 'd1', 'step1', 'Buy')
+    expect(next.nextStep?.key).toBe('step2')
+  })
+})
+
 describe('getFlowSteps', () => {
   beforeEach(() => {
     vi.clearAllMocks()
