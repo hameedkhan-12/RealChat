@@ -5,8 +5,7 @@
  * widgets embedded on the same origin can never read or overwrite each
  * other's session token.
  */
-
-const PUBLIC_KEY_RE = /^[0-9a-f]{32,64}$/i
+import { PUBLIC_KEY_RE } from '@/lib/public-key'
 
 export function widgetStorageKey(publicKey: string, suffix: string): string {
   return `realchat:${publicKey}:${suffix}`
