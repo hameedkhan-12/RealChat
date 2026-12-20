@@ -196,19 +196,25 @@ describe('follow-ups (real PostgreSQL)', () => {
     const tomorrow = await mk(23, 48)
     const lastMinute = await mk(10, 1)
     const done = await mk(-4, 72)
+    // Staff marked these on the Appointments page: a no-show still gets the "pick a new time" message, a cancelled visit none.
+    const missed = await mk(-5, 72, { status: 'NO_SHOW' })
+    await mk(-5, 72, { status: 'CANCELLED' })
 
     const [a, b] = await Promise.all([runVisitMessages({ now: NOON_PKT }), runVisitMessages({ now: NOON_PKT })])
     expect(a.reminders24h + b.reminders24h).toBe(1)
-    expect(a.afterVisit + b.afterVisit).toBe(1)
+    expect(a.afterVisit + b.afterVisit).toBe(2)
 
     const reminders = await deliveries(d.id, 'VISIT_REMINDER')
     expect(reminders.map((r) => r.channel).sort()).toEqual(['EMAIL', 'WHATSAPP'])
     expect(reminders.every((r) => (r.metadata as { bookingId: string }).bookingId === tomorrow.id)).toBe(true)
     expect((await client.booking.findUniqueOrThrow({ where: { id: lastMinute.id } })).reminder24hSentAt).not.toBeNull()
     // No approved visit_follow_up template: the thank-you goes by email only.
-    expect((await deliveries(d.id, 'VISIT_FOLLOW_UP')).map((r) => [r.channel, (r.metadata as { bookingId: string }).bookingId])).toEqual([
-      ['EMAIL', done.id],
-    ])
+    expect((await deliveries(d.id, 'VISIT_FOLLOW_UP')).map((r) => [r.channel, (r.metadata as { bookingId: string }).bookingId]).sort()).toEqual(
+      [
+        ['EMAIL', done.id],
+        ['EMAIL', missed.id],
+      ].sort(),
+    )
 
     const sent: RenderedNotification[] = []
     const sender: NotificationSender = async ({ rendered }) => {

@@ -44,6 +44,7 @@ import {
   type NurtureState,
 } from '@/components/dashboard/communications/lead-communications'
 import { PaymentPlans } from '@/components/dashboard/leads/payment-plans'
+import { LostReasonDialog } from '@/components/dashboard/leads/lost-reason-dialog'
 import type { PaymentPlanSummary } from '@/server/payment-plans'
 
 type FollowUp = {
@@ -185,6 +186,7 @@ export function LeadDetailClient({
     dueAt: isoForInput(null),
     assignedToUserId: currentUserId,
   })
+  const [askingLost, setAskingLost] = useState(false)
 
   if (!lead) {
     return (
@@ -228,15 +230,12 @@ export function LeadDetailClient({
     if (res?.ok) setActivities((res.data as any).items ?? [])
   }
 
-  const move = async (to: string) => {
+  const move = async (to: string, lostReason: string | null = null) => {
+    if (to === 'LOST' && !askingLost) return setAskingLost(true)
+    setAskingLost(false)
     setBusy('status')
     setError(null)
-    let noteText: string | null = null
-    let lostReason: string | null = null
-    if (to === 'LOST') {
-      lostReason = window.prompt('Reason for marking this lead as lost (optional)') || null
-      noteText = lostReason
-    }
+    const noteText = lostReason
     const res = await onChangeLeadStatus(lead.id, {
       status: to as any,
       note: noteText,
@@ -338,6 +337,7 @@ export function LeadDetailClient({
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 p-4 md:p-6">
+      <LostReasonDialog name={name} open={askingLost} onConfirm={(reason) => void move('LOST', reason)} onCancel={() => setAskingLost(false)} />
       {/* Who, where the deal stands, and how to reach them */}
       <header className={card}>
         <div className="flex flex-wrap items-start gap-4">

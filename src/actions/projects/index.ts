@@ -90,7 +90,7 @@ export const onGetRealEstateProjects = async (domainId: string): Promise<ActionR
         aliases: true,
         createdAt: true,
         updatedAt: true,
-        _count: { select: { knowledgeItems: true, chatRooms: true } },
+        _count: { select: { knowledgeItems: true, chatRooms: true, leads: true } },
       },
     })
     const units = await unitSummaryByProject(domainId)

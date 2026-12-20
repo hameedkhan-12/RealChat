@@ -136,8 +136,10 @@ export async function renderNotification(
       where: { id: metadata.bookingId, domainId: delivery.domainId },
       select: { status: true, name: true, startsAt: true },
     })
-    // A visit cancelled after the message was queued gets no reminder.
-    if (!booking || booking.status !== 'CONFIRMED') return null
+    // A visit cancelled after the message was queued gets nothing. The after-visit
+    // message still goes once staff have marked the visit visited or a no-show.
+    if (!booking || booking.status === 'CANCELLED') return null
+    if (delivery.eventType === 'VISIT_REMINDER' && booking.status !== 'CONFIRMED') return null
     const base = { companyName: company.name, customerName: booking.name }
     if (delivery.eventType === 'VISIT_FOLLOW_UP') {
       return delivery.channel === 'EMAIL'

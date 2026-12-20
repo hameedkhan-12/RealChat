@@ -127,7 +127,8 @@ export async function runVisitMessages(input: { now?: Date; limit?: number } = {
 
   const ended = await client.booking.findMany({
     where: {
-      status: 'CONFIRMED',
+      // Staff may already have marked the visit; the message thanks a visitor and nudges a no-show alike.
+      status: { in: ['CONFIRMED', 'COMPLETED', 'NO_SHOW'] },
       followUpSentAt: null,
       endsAt: { gte: new Date(now.getTime() - 48 * HOUR), lte: new Date(now.getTime() - 2 * HOUR) },
     },
