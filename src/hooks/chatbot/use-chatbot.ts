@@ -687,8 +687,12 @@ export const useChatBot = ({
           } else if (code === 'NO_ACTIVE_STEP') {
             setError('This questionnaire has ended.')
             void reconcileFromServer()
+          } else if (code === 'RATE_LIMITED') {
+            setError('Too many messages. Please wait a moment and try again.')
           } else {
-            setError('Failed to send message')
+            setError(res.status >= 500 ? 'Something went wrong on our side. Please send that again.' : 'Failed to send message')
+            // The answer may have been saved before the error; pick up the real state.
+            void reconcileFromServer()
           }
           return
         }
