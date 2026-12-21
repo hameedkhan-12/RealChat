@@ -11,7 +11,7 @@ export const GET = handle(async (req: Request): Promise<NextResponse> => {
   const rl = await rateLimit(`availability:${ip}`, 30, 60, true)
   if (!rl.success) throw new HttpError(429, 'RATE_LIMITED')
 
-  const { room } = await requireWidgetSession(req)
+  const { room, customer } = await requireWidgetSession(req)
 
   const { searchParams } = new URL(req.url)
   const input = AvailabilityQuery.parse({
@@ -48,5 +48,9 @@ export const GET = handle(async (req: Request): Promise<NextResponse> => {
 
   const slots = await generateAvailableSlots(room.domainId, config, fromDate, toDate)
 
-  return NextResponse.json({ ok: true, slots, timezone: domain.timezone })
+  // What the chat already knows about the visitor, so the booking step asks
+  // only for what is missing. Their own details, to their own session.
+  const visitor = { name: customer?.name ?? null, email: customer?.email ?? null, phone: customer?.phone ?? null }
+
+  return NextResponse.json({ ok: true, slots, timezone: domain.timezone, visitor })
 })

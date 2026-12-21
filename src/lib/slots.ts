@@ -422,6 +422,15 @@ export async function createBookingAtomic(input: {
         ? await tx.customer.findFirst({ where: { domainId: input.domainId, email: input.email } })
         : null
     if (!customer && !input.email) throw new HttpError(400, 'EMAIL_REQUIRED')
+    if (customer && input.customerId) {
+      // Fill in what the customer record lacks; never overwrite known details.
+      const fill = {
+        ...(!customer.name && input.name ? { name: input.name } : {}),
+        ...(!customer.email && input.email ? { email: input.email } : {}),
+        ...(!customer.phone && input.phone ? { phone: input.phone } : {}),
+      }
+      if (Object.keys(fill).length) customer = await tx.customer.update({ where: { id: customer.id }, data: fill })
+    }
     if (!customer) {
       customer = await tx.customer.create({
         data: {
@@ -438,7 +447,7 @@ export async function createBookingAtomic(input: {
         customerId: customer.id,
         email: input.email ?? customer.email ?? null,
         name: input.name,
-        phone: input.phone ?? null,
+        phone: input.phone ?? customer.phone ?? null,
         visitorTimezone: input.visitorTimezone ?? null,
         startsAt: input.startsAt,
         endsAt,

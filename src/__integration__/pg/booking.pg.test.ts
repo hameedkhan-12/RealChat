@@ -264,3 +264,53 @@ describe('booking integrity (real PostgreSQL)', () => {
     expect(rows[0]?.count).toBe(1)
   })
 })
+
+describe('booking with what the chat already knows (real PostgreSQL)', () => {
+  afterEach(async () => {
+    await cleanup()
+  })
+
+  const book = (token: string, body: Record<string, unknown>) =>
+    POST(
+      new Request('http://localhost/api/widget/booking', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      })
+    )
+
+  it('books for the chat visitor with no form when name and phone are known', async () => {
+    const { domain, customer, token } = await setupBookableDomain()
+    await client.customer.update({ where: { id: customer.id }, data: { name: 'Ali Raza', phone: '+923001234567' } })
+
+    const res = await book(token, { startsAt: slotAt().toISOString() })
+    expect(res.status).toBe(200)
+    const booking = await client.booking.findFirstOrThrow({ where: { domainId: domain.id } })
+    expect(booking).toMatchObject({ customerId: customer.id, name: 'Ali Raza', phone: '+923001234567', email: null })
+    // No second customer record is created for the same visitor.
+    expect(await client.customer.count({ where: { domainId: domain.id } })).toBe(1)
+  })
+
+  it('fills only the missing details and accepts a phone without an email', async () => {
+    const { domain, customer, token } = await setupBookableDomain()
+    await client.customer.update({ where: { id: customer.id }, data: { name: 'Sana', email: 'sana@example.com' } })
+
+    const res = await book(token, { startsAt: slotAt(4).toISOString(), name: 'Someone Else', phone: '0300 7654321' })
+    expect(res.status).toBe(200)
+    const after = await client.customer.findUniqueOrThrow({ where: { id: customer.id } })
+    expect(after).toMatchObject({ name: 'Sana', email: 'sana@example.com' })
+    expect(after.phone).toBeTruthy()
+    const booking = await client.booking.findFirstOrThrow({ where: { domainId: domain.id } })
+    expect(booking).toMatchObject({ name: 'Someone Else', email: 'sana@example.com' })
+  })
+
+  it('asks for a name and a way to reach the visitor when the chat has neither', async () => {
+    const { token } = await setupBookableDomain()
+    const noName = await book(token, { startsAt: slotAt(5).toISOString(), phone: '03001234567' })
+    expect(noName.status).toBe(400)
+    await expect(noName.json()).resolves.toMatchObject({ error: 'NAME_REQUIRED' })
+    const noContact = await book(token, { startsAt: slotAt(5).toISOString(), name: 'Ali' })
+    expect(noContact.status).toBe(400)
+    await expect(noContact.json()).resolves.toMatchObject({ error: 'CONTACT_REQUIRED' })
+  })
+})
