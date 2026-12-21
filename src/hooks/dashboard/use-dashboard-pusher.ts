@@ -22,7 +22,16 @@ type PusherEventHandlers = {
   /** Called after the connection is (re)established so callers can reconcile
    *  missed events from the database. Pusher does not replay events. */
   onReconnect?: () => void
+  /** Re-read from the database on a timer. A publish can fail on the server
+   *  (Pusher unreachable) even while this browser stays connected, so events
+   *  alone can't be trusted to arrive. */
+  onPoll?: () => void
 }
+
+/** Safety re-read while the realtime connection is up (events may still be lost)… */
+export const POLL_CONNECTED_MS = 15_000
+/** …and while it is down. */
+export const POLL_DISCONNECTED_MS = 5_000
 
 /** Keep a bounded set of recently seen message ids so the same message
  *  delivered on both the domain and room channel only fires once. */
@@ -154,6 +163,23 @@ export function useDashboardPusher(
       }
     }
   }, [domainId, roomId])
+
+  // Poll only while the tab is visible; a hidden tab catches up when shown.
+  useEffect(() => {
+    if (!domainId) return
+    const tick = () => {
+      if (document.visibilityState === 'visible') handlersRef.current.onPoll?.()
+    }
+    const timer = window.setInterval(tick, connected ? POLL_CONNECTED_MS : POLL_DISCONNECTED_MS)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') handlersRef.current.onPoll?.()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [domainId, connected])
 
   return { connected }
 }
