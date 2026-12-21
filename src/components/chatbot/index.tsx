@@ -26,6 +26,7 @@ type ChatMessageType = {
   content: string
   createdAt?: string
   options?: string[]
+  multiple?: boolean
   widget?: string
   widgetData?: any
 }
@@ -57,13 +58,70 @@ declare global {
   }
 }
 
+/** A "pick several" question: tap to toggle, then send them together. */
+function MultiOptionPicker({
+  options,
+  active,
+  optionCls,
+  primary,
+  sendLabel,
+  onSend,
+}: {
+  options: string[]
+  active: boolean
+  optionCls: string
+  primary: string
+  sendLabel: string
+  onSend: (picked: string[]) => void
+}) {
+  const [picked, setPicked] = useState<string[]>([])
+  const toggle = (o: string) =>
+    setPicked((prev) => (prev.includes(o) ? prev.filter((p) => p !== o) : [...prev, o]))
+  return (
+    <div className="mt-2">
+      <div className="flex flex-wrap gap-2">
+        {options.map((o) => {
+          const on = picked.includes(o)
+          return (
+            <button
+              key={o}
+              type="button"
+              aria-pressed={on}
+              disabled={!active}
+              onClick={() => toggle(o)}
+              className={`${optionCls} disabled:cursor-default disabled:opacity-40`}
+              style={on ? { borderColor: primary, backgroundColor: primary, color: '#ffffff' } : { borderColor: primary, color: primary }}
+            >
+              {on ? '✓ ' : ''}
+              {o}
+            </button>
+          )
+        })}
+      </div>
+      {active && (
+        <button
+          type="button"
+          disabled={picked.length === 0}
+          // Keep the visitor's tap order out of it: send in the question's order.
+          onClick={() => onSend(options.filter((o) => picked.includes(o)))}
+          className="mt-2 rounded-full px-4 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+          style={{ backgroundColor: primary }}
+        >
+          {sendLabel}
+          {picked.length > 0 ? ` (${picked.length})` : ''}
+        </button>
+      )}
+    </div>
+  )
+}
+
 function renderMessage(
   m: ChatMessageType,
   i: number,
   isUser: boolean,
   bubbleCls: string,
   optionCls: string,
-  onSelectOption: (option: string) => void,
+  onSelectOption: (option: string | string[]) => void,
   onBookSlot: () => void,
   onRestartChat: () => void,
   requestHandoff: () => void,
@@ -81,22 +139,33 @@ function renderMessage(
       >
         {m.content}
         {m.role === 'assistant' && m.options && m.options.length > 0 && (
-          <div className="flex flex-wrap gap-2 mt-2">
-            {m.options.map((o: string, j: number) => (
-              <button
-                key={j}
-                type="button"
-                // Only the question being asked now can be answered; earlier
-                // ones stay visible but can't send an answer to the wrong step.
-                disabled={!active}
-                onClick={() => onSelectOption(o)}
-                className={`${optionCls} disabled:cursor-default disabled:opacity-40`}
-                style={{ borderColor: primary, color: primary }}
-              >
-                {o}
-              </button>
-            ))}
-          </div>
+          m.multiple ? (
+            <MultiOptionPicker
+              options={m.options}
+              active={active}
+              optionCls={optionCls}
+              primary={primary}
+              sendLabel={strings.sendPicked || 'Send'}
+              onSend={onSelectOption}
+            />
+          ) : (
+            <div className="flex flex-wrap gap-2 mt-2">
+              {m.options.map((o: string, j: number) => (
+                <button
+                  key={j}
+                  type="button"
+                  // Only the question being asked now can be answered; earlier
+                  // ones stay visible but can't send an answer to the wrong step.
+                  disabled={!active}
+                  onClick={() => onSelectOption(o)}
+                  className={`${optionCls} disabled:cursor-default disabled:opacity-40`}
+                  style={{ borderColor: primary, color: primary }}
+                >
+                  {o}
+                </button>
+              ))}
+            </div>
+          )
         )}
         {m.role === 'assistant' && m.widget === 'chat-ended' && (
           <div className="mt-3 flex gap-2">

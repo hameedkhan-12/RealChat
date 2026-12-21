@@ -27,6 +27,8 @@ export type Strings = {
   callbackSubmit: string
   startChat: string
   noProblem: string
+  /** Sends the options picked on a "pick several" question. */
+  sendPicked: string
 }
 
 export const STRINGS: Record<Lang, Strings> = {
@@ -57,6 +59,7 @@ export const STRINGS: Record<Lang, Strings> = {
     callbackSubmit: 'Call me back',
     startChat: 'Start chat',
     noProblem: 'No problem! Ask me anything about our projects.',
+    sendPicked: 'Send',
   },
   ar: {
     welcome: 'مرحباً! كيف يمكننا مساعدتك اليوم؟',
@@ -85,6 +88,7 @@ export const STRINGS: Record<Lang, Strings> = {
     callbackSubmit: 'اتصلوا بي',
     startChat: 'ابدأ المحادثة',
     noProblem: 'لا مشكلة! اسألني أي شيء عن مشاريعنا.',
+    sendPicked: 'إرسال',
   },
 }
 

@@ -165,6 +165,14 @@ describe('flow answers the visitor types (real PostgreSQL)', () => {
     await answer(token, 'kind', '1')
     const reload = await (await messages(new Request('http://localhost/api/widget/messages', { headers: auth(token) }))).json()
     expect(reload.currentStepOptions).toEqual(['Skyline Heights', 'Not sure yet'])
+    // The choices belong to the bubble that asks the project question, so the
+    // widget never puts them on any other message.
+    const projectPrompt = await client.chatMessage.findFirstOrThrow({
+      where: { chatRoomId: roomId, kind: 'FLOW_PROMPT' },
+      orderBy: { createdAt: 'desc' },
+    })
+    expect(reload).toMatchObject({ currentStepType: 'CHOICE', currentStepMessageId: projectPrompt.id })
+    expect(projectPrompt.message).toMatch(/project/i)
     await expect(answer(token, 'project', 'skyline heights')).resolves.toMatchObject({ ok: true })
     expect((await client.chatRoom.findUniqueOrThrow({ where: { id: roomId }, include: { project: true } })).project?.name).toBe('Skyline Heights')
   })

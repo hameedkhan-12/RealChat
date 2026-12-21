@@ -46,7 +46,7 @@ type UseChatBotReturn = {
   botOpened: boolean
   onOpenChatBot: () => void
   handleSendMessage: (values: { content?: string }) => void
-  onSelectOption: (option: string) => void
+  onSelectOption: (option: string | string[]) => void
   onBookSlot: (dateStr: string, slotTime: string) => void
   onRestartChat: (message?: string) => void
   onChats: ChatMessageType[]
@@ -112,6 +112,9 @@ type SessionRestorePayload = {
   status?: ChatStatus
   currentStepKey?: string | null
   currentStepOptions?: string[]
+  currentStepType?: string | null
+  /** The bubble that asks the open question; its buttons go only there. */
+  currentStepMessageId?: string | null
   flowCompleted?: boolean
 }
 
@@ -133,11 +136,32 @@ type ServerMessage = {
  * Messages loaded from the server carry no buttons. Put the open question's
  * choices back on the newest bot message when it is the last thing said.
  */
-function withOpenQuestionOptions(messages: ChatMessageType[], options: string[] | null): ChatMessageType[] {
-  if (!options) return messages
-  const last = messages[messages.length - 1]
-  if (!last || last.role !== 'assistant' || last.options?.length || last.widget) return messages
-  return [...messages.slice(0, -1), { ...last, options }]
+type OpenQuestion = { messageId: string; options: string[]; multiple: boolean }
+
+/** The open question from a messages payload, when it has buttons. */
+function openQuestionFrom(data: SessionRestorePayload): OpenQuestion | null {
+  if (!data.currentStepKey || !data.currentStepMessageId || !data.currentStepOptions?.length) return null
+  return {
+    messageId: data.currentStepMessageId,
+    options: data.currentStepOptions,
+    multiple: data.currentStepType === 'MULTI_CHOICE',
+  }
+}
+
+/**
+ * Put the open question's buttons back on its own bubble (after a reload the
+ * stored messages carry no buttons). Matched by message id: attaching them to
+ * "the last bot bubble" put an earlier question's buttons on a newer question
+ * whenever a slow response arrived after the visitor had moved on.
+ */
+function withOpenQuestionOptions(messages: ChatMessageType[], open: OpenQuestion | null): ChatMessageType[] {
+  if (!open) return messages
+  const index = messages.findIndex((m) => m.id === open.messageId)
+  const target = messages[index]
+  if (!target || target.role !== 'assistant' || target.options?.length || target.widget) return messages
+  const next = [...messages]
+  next[index] = { ...target, options: open.options, multiple: open.multiple }
+  return next
 }
 
 function mergeServerMessages(previous: ChatMessageType[], incoming: ServerMessage[]): ChatMessageType[] {
@@ -219,6 +243,9 @@ export const useChatBot = ({
   // concurrency authority; this guard avoids duplicate optimistic bubbles and
   // duplicate requests from a double submit/click.
   const flowSubmittingRef = useRef(false)
+  // See reconcileFromServer: orders server reads against applied answers.
+  const reconcileSeqRef = useRef(0)
+  const answersAppliedRef = useRef(0)
 
   // Stable dependency for the UTM object, which callers may recreate per render.
   const utmJson = utm && Object.keys(utm).length > 0 ? JSON.stringify(utm) : ''
@@ -500,8 +527,7 @@ export const useChatBot = ({
           if (data.ok && data.messages && !cancelled) {
             if (data.status) setStatus(data.status)
             if ('currentStepKey' in data) setCurrentStepKey(data.currentStepKey ?? null)
-            const options = data.currentStepKey && data.currentStepOptions?.length ? data.currentStepOptions : null
-            setOnChats((prev) => withOpenQuestionOptions(mergeServerMessages(prev, data.messages), options))
+            setOnChats((prev) => withOpenQuestionOptions(mergeServerMessages(prev, data.messages), openQuestionFrom(data)))
           }
         }
       } catch {
@@ -520,10 +546,17 @@ export const useChatBot = ({
    * ---------------------------------------------------------------- */
   const reconcileFromServer = useCallback(async () => {
     if (!sessionToken) return
+    // Responses can come back out of order on a slow connection. Only the
+    // newest read may change state, and never one that started before an
+    // answer was applied: that answer's response is newer than this read.
+    const seq = ++reconcileSeqRef.current
+    const answersAtStart = answersAppliedRef.current
+    const isStale = () => seq !== reconcileSeqRef.current || answersAtStart !== answersAppliedRef.current
     try {
       const res = await fetch('/api/widget/messages', {
         headers: { Authorization: `Bearer ${sessionToken}` },
       })
+      if (isStale()) return
       if (!res.ok) {
         // A closed conversation cannot be read through this endpoint, but the
         // visitor still needs to see the terminal state.
@@ -533,12 +566,11 @@ export const useChatBot = ({
       const data = (await res.json().catch(() => null)) as
         | (SessionRestorePayload & { messages?: ServerMessage[] })
         | null
-      if (!data?.ok) return
+      if (!data?.ok || isStale()) return
       if (data.status) setStatus(data.status)
       if ('currentStepKey' in data) setCurrentStepKey(data.currentStepKey ?? null)
       if (Array.isArray(data.messages)) {
-        const options = data.currentStepKey && data.currentStepOptions?.length ? data.currentStepOptions : null
-        setOnChats((prev) => withOpenQuestionOptions(mergeServerMessages(prev, data.messages!), options))
+        setOnChats((prev) => withOpenQuestionOptions(mergeServerMessages(prev, data.messages!), openQuestionFrom(data)))
       }
     } catch {
       // Non-fatal; the message is persisted in the DB and will appear on the
@@ -639,7 +671,7 @@ export const useChatBot = ({
   }, [notifyResize])
 
   const sendMessage = useCallback(
-    async (text: string, answer?: string | null) => {
+    async (text: string, answer?: string | string[] | null) => {
       if (!sessionToken || status === 'CLOSED') return
       // The server serializes and deduplicates answers. This ref only prevents
       // the same tab from firing two requests for one click/submit.
@@ -672,6 +704,8 @@ export const useChatBot = ({
         })
         setOnAiTyping(false)
         const data = await res.json().catch(() => null)
+        // Any read that started before this response is now out of date.
+        answersAppliedRef.current++
         if (!res.ok || !data?.ok) {
           setOnChats((prev) => prev.filter((m) => m !== userMsg))
           const code = data?.error
@@ -708,6 +742,7 @@ export const useChatBot = ({
               content: data.hint || 'Please choose one of the options.',
               createdAt: now,
               options: Array.isArray(data.currentStep?.options) ? data.currentStep.options : [],
+              multiple: data.currentStep?.type === 'MULTI_CHOICE',
             },
           ])
           return
@@ -727,6 +762,7 @@ export const useChatBot = ({
               content: data.currentStep.question,
               createdAt: new Date().toISOString(),
               options: Array.isArray(data.currentStep.options) ? data.currentStep.options : [],
+              multiple: data.currentStep.type === 'MULTI_CHOICE',
             }
             setOnChats((prev) => {
               const index = prev.findIndex((m) => m.id === serverBotId)
@@ -775,7 +811,11 @@ export const useChatBot = ({
     if (values.content) await sendMessage(values.content)
   }
 
-  const onSelectOption = async (option: string) => {
+  const onSelectOption = async (option: string | string[]) => {
+    if (Array.isArray(option)) {
+      if (option.length) await sendMessage(option.join(', '), option)
+      return
+    }
     await sendMessage(option)
   }
   const openBooking = async () => {
@@ -981,6 +1021,7 @@ export const useChatBot = ({
             content: m.content,
             createdAt: m.createdAt,
             options: Array.isArray(data.currentStep?.options) ? data.currentStep.options : undefined,
+            multiple: data.currentStep?.type === 'MULTI_CHOICE',
           }))
         : []
       setOnChats(messages)
@@ -1024,6 +1065,7 @@ export const useChatBot = ({
             content: m.content,
             createdAt: m.createdAt,
             options,
+            multiple: data.currentStep?.type === 'MULTI_CHOICE',
           }))
         : []
       setOnChats((prev) => {

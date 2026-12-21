@@ -17,6 +17,8 @@ export type ChatMessageType = {
   content: string
   link?: string
   options?: string[]
+  /** The visitor may pick several options before sending. */
+  multiple?: boolean
   step?: string
   widget?: 'slot-picker' | 'meeting-booked' | 'chat-ended'
   widgetData?: {

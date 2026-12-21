@@ -592,4 +592,101 @@ describe('useChatBot session orchestrator', () => {
       expect(JSON.parse((call[1] as RequestInit).body as string)).toEqual({ phone: '+923001234567', name: 'Ayesha' })
     })
   })
+
+  describe('open question buttons', () => {
+    const propertyOptions = ['Mixed Use', 'Residential', 'Commercial']
+    const propertyState = {
+      ...restoredPayload,
+      currentStepKey: 'property',
+      currentStepType: 'MULTI_CHOICE',
+      currentStepOptions: propertyOptions,
+      currentStepMessageId: 'p1',
+      messages: [
+        { id: 'n1', role: 'assistant', content: 'What is your name?' },
+        { id: 'p1', role: 'assistant', content: 'What type of property are you looking for?' },
+      ],
+    }
+
+    it('puts the buttons on the open question bubble, not the last one', async () => {
+      restoreSession()
+      installFetch({
+        messages: () =>
+          jsonResponse({
+            ...propertyState,
+            messages: [...propertyState.messages, { id: 'a1', role: 'assistant', content: 'Welcome back' }],
+          }),
+      })
+      const { result } = renderChat()
+      await waitFor(() => expect(result.current.onChats.find((m) => m.id === 'p1')?.options).toEqual(propertyOptions))
+      expect(result.current.onChats.find((m) => m.id === 'p1')?.multiple).toBe(true)
+      expect(result.current.onChats.find((m) => m.id === 'a1')?.options).toBeUndefined()
+    })
+
+    it('ignores a slow read that started before the visitor answered', async () => {
+      vi.stubEnv('NEXT_PUBLIC_PUSHER_KEY', 'pusher-key')
+      vi.stubEnv('NEXT_PUBLIC_PUSHER_CLUSTER', 'eu')
+      restoreSession()
+      let releaseSlowRead: (() => void) | null = null
+      let slow = false
+      installFetch({
+        messages: () => {
+          if (!slow) return jsonResponse(propertyState)
+          // The read triggered by the realtime event answers late, with the
+          // state from before the visitor's answer.
+          return new Promise<Response>((resolve) => {
+            releaseSlowRead = () => resolve(jsonResponse(propertyState))
+          }) as unknown as Response
+        },
+        message: () => {
+          slow = false
+          return jsonResponse({
+            ok: true,
+            flowCompleted: false,
+            currentStep: { key: 'budget', question: 'What is your budget range?', type: 'NUMBER', required: false, options: [] },
+            savedAnswer: { stepKey: 'property', answer: ['Mixed Use'] },
+            room: { status: 'BOT' },
+            messages: [{ id: 'b1', senderType: 'BOT', kind: 'FLOW_PROMPT', content: 'What is your budget range?' }],
+          })
+        },
+      })
+
+      const { result } = renderChat()
+      await waitFor(() => expect(result.current.onChats.find((m) => m.id === 'p1')?.options).toEqual(propertyOptions))
+      await waitFor(() => expect(pusherInstances).toHaveLength(1))
+      const channel = pusherInstances[0].channels[0]
+
+      slow = true
+      act(() => channel.emit('message.created', { roomId: 'room-restored', messageId: 'p1' }))
+      await waitFor(() => expect(releaseSlowRead).not.toBeNull())
+
+      await act(async () => {
+        await result.current.onSelectOption(['Mixed Use'])
+      })
+      await waitFor(() => expect(result.current.onChats.some((m) => m.id === 'b1')).toBe(true))
+
+      await act(async () => {
+        releaseSlowRead!()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+
+      const budget = result.current.onChats.find((m) => m.id === 'b1')!
+      expect(budget.options ?? []).toEqual([])
+      expect(result.current.currentStepKey).toBe('budget')
+    })
+
+    it('sends every picked option of a "pick several" question as one answer', async () => {
+      restoreSession()
+      const fetchMock = installFetch({ messages: () => jsonResponse(propertyState) })
+      const { result } = renderChat()
+      await waitFor(() => expect(result.current.currentStepKey).toBe('property'))
+
+      await act(async () => {
+        await result.current.onSelectOption(['Mixed Use', 'Commercial'])
+      })
+
+      const body = JSON.parse((messagePosts(fetchMock)[0][1] as RequestInit).body as string)
+      expect(body).toMatchObject({ kind: 'FLOW_ANSWER', stepKey: 'property', answer: ['Mixed Use', 'Commercial'] })
+      expect(result.current.onChats.some((m) => m.role === 'user' && m.content === 'Mixed Use, Commercial')).toBe(true)
+    })
+  })
 })
