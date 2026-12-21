@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client'
-import { tuneDatabaseUrl } from '@/lib/database-url'
+import { TRANSACTION_OPTIONS, tuneDatabaseUrl } from '@/lib/database-url'
 
 declare global {
   var prisma: PrismaClient | undefined
@@ -7,7 +7,10 @@ declare global {
 
 function createClient(): PrismaClient {
   const url = tuneDatabaseUrl(process.env.DATABASE_URL)
-  return url ? new PrismaClient({ datasources: { db: { url } } }) : new PrismaClient()
+  return new PrismaClient({
+    ...(url ? { datasources: { db: { url } } } : {}),
+    transactionOptions: TRANSACTION_OPTIONS,
+  })
 }
 
 export const client = globalThis.prisma || createClient()
