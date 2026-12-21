@@ -339,6 +339,7 @@ export function InboxList({
   const handlers = useMemo(
     () => ({
       onMessageCreated: refreshSoon,
+      onPoll: refreshSoon,
       onRoomUpdated: (e: { roomId: string; status: string; assignedToUserId: string | null }) => {
         // Move the row to its new status right away; the refetch confirms it.
         setCache((prev) => {

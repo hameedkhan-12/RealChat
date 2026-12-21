@@ -1,3 +1,4 @@
+import { after } from 'next/server'
 import type { Prisma, ChatRoomStatus } from '@prisma/client'
 import type { MessageContent } from '@/lib/whatsapp/content'
 import { client } from '@/lib/prisma'
@@ -83,15 +84,33 @@ async function publishRoomUpdated(
   // Publish to both channels independently: the room channel drives the open
   // conversation view, the domain channel drives the inbox list. A failure on
   // one must not suppress the other, and must never fail the committed write.
-  const results = await Promise.allSettled([
-    pusher.trigger(roomChannel(roomId), 'room.updated', payload),
-    pusher.trigger(domainChannel(domainId), 'room.updated', payload),
-  ])
-  for (const result of results) {
-    if (result.status === 'rejected') {
-      logger.warn('pusher room.updated publish failed', { roomId, error: String(result.reason) })
+  await afterResponse(async () => {
+    const results = await Promise.allSettled([
+      pusher.trigger(roomChannel(roomId), 'room.updated', payload),
+      pusher.trigger(domainChannel(domainId), 'room.updated', payload),
+    ])
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        logger.warn('pusher room.updated publish failed', { roomId, error: String(result.reason) })
+      }
     }
+  })
+}
+
+/**
+ * Realtime events are only hints (every client re-reads the database), so the
+ * visitor or agent must never wait for Pusher. Inside a request the publish
+ * runs right after the response is sent; elsewhere (scripts, workers, tests)
+ * it runs inline.
+ */
+async function afterResponse(task: () => Promise<void>): Promise<void> {
+  try {
+    after(task)
+    return
+  } catch {
+    // Not inside a request.
   }
+  await task()
 }
 
 /** Publish an already-committed message. Callers must invoke this *after* the
@@ -108,15 +127,17 @@ async function publishMessageEvent(
   const pusher = getPusherServer()
   if (!pusher) return
   const payload = { roomId, messageId }
-  const results = await Promise.allSettled([
-    pusher.trigger(roomChannel(roomId), event, payload),
-    pusher.trigger(domainChannel(domainId), event, payload),
-  ])
-  for (const result of results) {
-    if (result.status === 'rejected') {
-      logger.warn(`pusher ${event} publish failed`, { roomId, messageId, error: String(result.reason) })
+  await afterResponse(async () => {
+    const results = await Promise.allSettled([
+      pusher.trigger(roomChannel(roomId), event, payload),
+      pusher.trigger(domainChannel(domainId), event, payload),
+    ])
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        logger.warn(`pusher ${event} publish failed`, { roomId, messageId, error: String(result.reason) })
+      }
     }
-  }
+  })
 }
 
 export function publishMessageCreated(roomId: string, messageId: string, domainId: string) {

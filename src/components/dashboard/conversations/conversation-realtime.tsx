@@ -114,7 +114,13 @@ export function ConversationRealtime({
     setError(null)
   }, [conversationId, initialMessages])
 
-  const reconcileMessages = useCallback(async () => {
+  // Ids on screen, so a timed re-read only marks messages read when one is new.
+  const shownIdsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    shownIdsRef.current = new Set(messages.map((m: any) => String(m.id)))
+  }, [messages])
+
+  const reconcileMessages = useCallback(async (quiet = false) => {
     // Coalesce bursts: if a fetch is already running, mark it dirty and let the
     // running fetch schedule exactly one follow-up when it finishes.
     if (inFlightRef.current) {
@@ -123,7 +129,8 @@ export function ConversationRealtime({
     }
     inFlightRef.current = true
     const seq = ++requestSeqRef.current
-    setFetching(true)
+    // A timed re-read stays silent; "Receiving new message…" is for events.
+    if (!quiet) setFetching(true)
 
     try {
       const result = await onGetChatMessages(conversationId)
@@ -137,9 +144,11 @@ export function ConversationRealtime({
       const roomData = Array.isArray(data) ? data[0] : data
       if (!roomData) return
 
-      setMessages((previous) => mergeMessages(previous, roomData.message ?? []))
+      const incoming: any[] = roomData.message ?? []
+      const hasNew = incoming.some((m) => !shownIdsRef.current.has(String(m.id)))
+      setMessages((previous) => mergeMessages(previous, incoming))
       // The agent is looking at this chat: what just arrived counts as read.
-      if (document.visibilityState === 'visible') void onViewUnReadMessages(conversationId)
+      if (hasNew && document.visibilityState === 'visible') void onViewUnReadMessages(conversationId)
       if (roomData.lastActivityAt) {
         onActivityChange?.(new Date(roomData.lastActivityAt))
       }
@@ -180,6 +189,11 @@ export function ConversationRealtime({
 
   const reconcileAll = useCallback(() => {
     void reconcileMessages()
+    void reconcileState()
+  }, [reconcileMessages, reconcileState])
+
+  const pollAll = useCallback(() => {
+    void reconcileMessages(true)
     void reconcileState()
   }, [reconcileMessages, reconcileState])
 
@@ -238,6 +252,7 @@ export function ConversationRealtime({
     onMessageUpdated: handleMessageUpdated,
     onRoomUpdated: handleRoomUpdated,
     onReconnect: reconcileAll,
+    onPoll: pollAll,
   })
 
   // `canCompose` is supplied by the parent so that only the assigned agent\n  // (or a domain owner) may reply to a LIVE conversation.

@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useDashboardPusher } from '@/hooks/dashboard/use-dashboard-pusher'
+import { POLL_CONNECTED_MS, POLL_DISCONNECTED_MS, useDashboardPusher } from '@/hooks/dashboard/use-dashboard-pusher'
 
 const { pusherInstances } = vi.hoisted(() => ({ pusherInstances: [] as any[] }))
 
@@ -185,5 +185,26 @@ describe('useDashboardPusher', () => {
     unmount()
     expect(pusher.channels.size).toBe(0)
     expect(pusher.disconnect).toHaveBeenCalled()
+  })
+
+  it('re-reads on a timer, faster while disconnected, because a lost publish never arrives', () => {
+    vi.useFakeTimers()
+    try {
+      const onPoll = vi.fn()
+      renderHook(() => useDashboardPusher('domain-1', undefined, { onPoll }))
+      const pusher = pusherInstances[0]
+
+      act(() => vi.advanceTimersByTime(POLL_DISCONNECTED_MS))
+      expect(onPoll).toHaveBeenCalledTimes(1)
+
+      act(() => pusher.emitConnection('connected'))
+      onPoll.mockClear()
+      act(() => vi.advanceTimersByTime(POLL_CONNECTED_MS - 1))
+      expect(onPoll).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(1))
+      expect(onPoll).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
