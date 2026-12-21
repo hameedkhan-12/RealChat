@@ -17,19 +17,25 @@ export const GET = handle(async (req: Request) => {
       where: { chatRoomId: room.id },
       orderBy: { createdAt: 'asc' },
       take: 200,
-      select: { id: true, senderType: true, message: true, createdAt: true },
+      select: { id: true, senderType: true, message: true, createdAt: true, kind: true },
     }),
     // The open question's choices, so a reloaded chat still shows its buttons.
     room.status === 'BOT' && room.currentStepKey
       ? client.flowStep.findFirst({
           where: { domainId: room.domainId, key: room.currentStepKey, isActive: true },
-          select: { options: true },
+          select: { options: true, type: true },
         })
       : null,
   ])
   const currentStepOptions = Array.isArray(step?.options)
     ? (step.options as Array<{ value?: unknown }>).map((o) => String(o?.value ?? '')).filter(Boolean)
     : []
+  // The open question is the newest flow prompt. Its id tells the widget which
+  // bubble the buttons belong to, so a late response can never put one
+  // question's buttons on another question.
+  const currentStepMessageId = step
+    ? ([...messages].reverse().find((m) => m.senderType === 'BOT' && m.kind === 'FLOW_PROMPT')?.id ?? null)
+    : null
 
   return NextResponse.json(
     {
@@ -39,6 +45,8 @@ export const GET = handle(async (req: Request) => {
       consentGiven: Boolean(room.consentAt),
       currentStepKey: room.currentStepKey,
       currentStepOptions,
+      currentStepType: step?.type ?? null,
+      currentStepMessageId,
       flowCompleted: room.flowCompletedAt != null,
       messages: messages.map((m) => ({
         id: m.id,
