@@ -134,7 +134,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
     onTurnstileToken, onTurnstileExpired, onTurnstileError, retrySession,
     flow, locale, realtimeConnected, realtimeAvailable,
     bookingOpen, bookingLoading, bookingError, bookingSlots, bookingSelected,
-    bookingSubmitting, bookingConfirmed, closeBooking, selectBookingSlot, submitBooking,
+    bookingSubmitting, bookingConfirmed, closeBooking, selectBookingSlot, submitBooking, bookingVisitor,
     openBooking, startFlow, startMenuVisible, callbackOffered, callbackSubmitting, requestCallback,
   } = useChatBot({ publicKey, pageUrl, utm, referrer, gclid, fbclid, locale: lang })
 
@@ -158,6 +158,20 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
   const [bookingName, setBookingName] = useState('')
   const [bookingEmail, setBookingEmail] = useState('')
   const [bookingPhone, setBookingPhone] = useState('')
+  const [editingDetails, setEditingDetails] = useState(false)
+  // Known details from the chat fill the form; the visitor can still change them.
+  const [prefilledFor, setPrefilledFor] = useState<typeof bookingVisitor | null>(null)
+  if (prefilledFor !== bookingVisitor) {
+    setPrefilledFor(bookingVisitor)
+    setBookingName(bookingVisitor.name ?? '')
+    setBookingEmail(bookingVisitor.email ?? '')
+    setBookingPhone(bookingVisitor.phone ?? '')
+    setEditingDetails(false)
+  }
+  // Name and a way to reach them are enough to book without a form.
+  const knowsVisitor = Boolean(bookingVisitor.name && (bookingVisitor.phone || bookingVisitor.email))
+  const showDetailsForm = !knowsVisitor || editingDetails
+  const detailsComplete = Boolean(bookingName.trim() && (bookingPhone.trim() || bookingEmail.trim()))
   const [callbackName, setCallbackName] = useState('')
   const [callbackPhone, setCallbackPhone] = useState('')
   const questionnaireAvailable = flow.length > 0
@@ -328,7 +342,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                   {bookingConfirmed ? 'Appointment booked' : 'Your details'}
                 </span>
                 <p className="text-[10.5px] text-neutral-600">
-                  {bookingConfirmed ? 'A confirmation email is on its way' : 'Confirm your booking'}
+                  {bookingConfirmed ? (bookingConfirmed.emailed ? 'A confirmation email is on its way' : 'Our team will confirm with you') : 'Confirm your booking'}
                 </p>
               </div>
             </div>
@@ -349,11 +363,11 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                 <form
                   onSubmit={(e) => {
                     e.preventDefault()
-                    void submitBooking({
-                      name: bookingName.trim(),
-                      email: bookingEmail.trim(),
-                      phone: bookingPhone.trim() || undefined,
-                    })
+                    void submitBooking(
+                      showDetailsForm
+                        ? { name: bookingName.trim(), email: bookingEmail.trim(), phone: bookingPhone.trim() }
+                        : {}
+                    )
                   }}
                   className="flex flex-col gap-3"
                 >
@@ -363,24 +377,42 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                       {bookingSelected.dateLocal} · {bookingSelected.startLocal}–{bookingSelected.endLocal}
                     </p>
                   </div>
-                  <div>
-                    <label className="text-[11px] font-medium text-neutral-600">Full name</label>
-                    <input required value={bookingName} onChange={(e) => setBookingName(e.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm" placeholder="Jane Doe" />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-medium text-neutral-600">Email</label>
-                    <input required type="email" value={bookingEmail} onChange={(e) => setBookingEmail(e.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm" placeholder="jane@example.com" />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-medium text-neutral-600">Phone (optional)</label>
-                    <input value={bookingPhone} onChange={(e) => setBookingPhone(e.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm" placeholder="+1 555 000 0000" />
-                  </div>
+                  {showDetailsForm ? (
+                    <>
+                      <div>
+                        <label htmlFor="booking-name" className="text-[11px] font-medium text-neutral-600">Full name</label>
+                        <input id="booking-name" required autoComplete="name" value={bookingName} onChange={(e) => setBookingName(e.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm text-neutral-900 bg-white placeholder:text-neutral-400" placeholder="Your name" />
+                      </div>
+                      <div>
+                        <label htmlFor="booking-phone" className="text-[11px] font-medium text-neutral-600">Phone or WhatsApp</label>
+                        <input id="booking-phone" type="tel" inputMode="tel" autoComplete="tel" value={bookingPhone} onChange={(e) => setBookingPhone(e.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm text-neutral-900 bg-white placeholder:text-neutral-400" placeholder="0300 1234567" />
+                      </div>
+                      <div>
+                        <label htmlFor="booking-email" className="text-[11px] font-medium text-neutral-600">Email {bookingPhone.trim() ? '(optional, for the confirmation)' : ''}</label>
+                        <input id="booking-email" type="email" autoComplete="email" value={bookingEmail} onChange={(e) => setBookingEmail(e.target.value)} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm text-neutral-900 bg-white placeholder:text-neutral-400" placeholder="name@example.com" />
+                      </div>
+                      {!detailsComplete && (
+                        <p className="text-[11px] text-neutral-500">Your name and a phone number or email, so we can confirm the visit.</p>
+                      )}
+                    </>
+                  ) : (
+                    <div className="rounded-xl border p-3 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[11px] text-neutral-500">Booking for</p>
+                        <p className="text-sm font-semibold text-neutral-900 truncate">{bookingVisitor.name}</p>
+                        <p className="text-[12px] text-neutral-600 truncate">{[bookingVisitor.phone, bookingVisitor.email].filter(Boolean).join(' · ')}</p>
+                      </div>
+                      <button type="button" onClick={() => setEditingDetails(true)} className="text-[12px] font-medium underline underline-offset-2 text-neutral-700 shrink-0">
+                        Change
+                      </button>
+                    </div>
+                  )}
                   {bookingError && <p className="text-[12px] text-red-600">{bookingError}</p>}
                   <div className="flex gap-2 pt-1">
-                    <button type="button" onClick={() => selectBookingSlot(null)} className="flex-1 px-3 py-2 rounded-xl border text-xs font-medium">
+                    <button type="button" onClick={() => selectBookingSlot(null)} className="flex-1 px-3 py-2 rounded-xl border text-xs font-medium text-neutral-800">
                       Back
                     </button>
-                    <button type="submit" disabled={bookingSubmitting || !bookingName.trim() || !bookingEmail.trim()} className="flex-1 px-3 py-2 rounded-xl bg-black text-white text-xs font-semibold disabled:opacity-50">
+                    <button type="submit" disabled={bookingSubmitting || (showDetailsForm && !detailsComplete)} className="flex-1 px-3 py-2 rounded-xl bg-black text-white text-xs font-semibold disabled:opacity-50">
                       {bookingSubmitting ? 'Booking…' : 'Confirm'}
                     </button>
                   </div>

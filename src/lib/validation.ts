@@ -124,10 +124,11 @@ export const AvailabilityQuery = z.object({
   to: z.string().datetime(),
 })
 
+/** Name and contact may be left out when the chat already collected them. */
 export const BookingBody = z.object({
   startsAt: z.string().datetime(),
-  name: NameSchema,
-  email: EmailSchema,
+  name: NameSchema.optional(),
+  email: EmailSchema.optional(),
   phone: PhoneSchema.optional(),
   visitorTimezone: IanaTimezoneSchema.optional(),
 })

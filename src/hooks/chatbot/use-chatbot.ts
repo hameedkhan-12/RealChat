@@ -38,6 +38,8 @@ export type BookingConfirmedView = {
   dateLocal: string
   startLocal: string
   timezone: string
+  /** A confirmation email was sent (the visitor gave an email). */
+  emailed?: boolean
 }
 
 type UseChatBotReturn = {
@@ -96,8 +98,12 @@ type UseChatBotReturn = {
   openBooking: () => void
   closeBooking: () => void
   selectBookingSlot: (slot: BookingSlotView | null) => void
-  submitBooking: (input: { name: string; email: string; phone?: string }) => Promise<void>
+  submitBooking: (input: BookingDetails) => Promise<void>
+  /** What the chat already knows about the visitor (from the questions), loaded with the slots. */
+  bookingVisitor: BookingDetails
 }
+
+export type BookingDetails = { name?: string; email?: string; phone?: string }
 
 type SessionRestorePayload = {
   ok?: boolean
@@ -199,6 +205,7 @@ export const useChatBot = ({
   const [bookingLoading, setBookingLoading] = useState(false)
   const [bookingError, setBookingError] = useState<string | null>(null)
   const [bookingSlots, setBookingSlots] = useState<BookingSlotView[]>([])
+  const [bookingVisitor, setBookingVisitor] = useState<BookingDetails>({})
   const [bookingSelected, setBookingSelected] = useState<BookingSlotView | null>(null)
   const [bookingSubmitting, setBookingSubmitting] = useState(false)
   const [bookingConfirmed, setBookingConfirmed] = useState<BookingConfirmedView | null>(null)
@@ -795,6 +802,8 @@ export const useChatBot = ({
         return
       }
       setBookingSlots(Array.isArray(data.slots) ? data.slots : [])
+      const v = data.visitor ?? {}
+      setBookingVisitor({ name: v.name || undefined, email: v.email || undefined, phone: v.phone || undefined })
     } catch {
       setBookingError('Could not load available times.')
     } finally {
@@ -815,7 +824,7 @@ export const useChatBot = ({
     setBookingSelected(slot)
   }
 
-  const submitBooking = async (input: { name: string; email: string; phone?: string }) => {
+  const submitBooking = async (input: BookingDetails) => {
     if (!sessionToken || !bookingSelected || bookingSubmitting) return
     const slot = bookingSelected
     setBookingSubmitting(true)
@@ -832,8 +841,9 @@ export const useChatBot = ({
         headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           startsAt: slot.start,
-          name: input.name,
-          email: input.email,
+          // Left out: the server uses what the chat already collected.
+          name: input.name || undefined,
+          email: input.email || undefined,
           phone: input.phone || undefined,
           visitorTimezone,
         }),
@@ -848,11 +858,19 @@ export const useChatBot = ({
               ? 'Too many booking attempts. Please wait a moment.'
               : code === 'MIN_NOTICE_REQUIRED'
                 ? 'That slot is too soon. Please pick a later time.'
-                : 'Could not confirm the booking. Please try again.',
+                : code === 'NAME_REQUIRED'
+                  ? 'Please enter your name.'
+                  : code === 'CONTACT_REQUIRED'
+                    ? 'Please enter a phone number or email so we can reach you.'
+                    : res.status === 400
+                      ? 'Please check your details.'
+                      : 'Could not confirm the booking. Please try again.',
         )
         return
       }
+      const emailed = Boolean(data.emailed)
       setBookingConfirmed({
+        emailed,
         dateLocal: slot.dateLocal,
         startLocal: slot.startLocal,
         timezone: config?.domain.timezone ?? '',
@@ -862,7 +880,7 @@ export const useChatBot = ({
         ...prev,
         {
           role: 'assistant',
-          content: `Booked for ${slot.dateLocal} at ${slot.startLocal}. A confirmation email is on its way.`,
+          content: `Booked for ${slot.dateLocal} at ${slot.startLocal}. ${emailed ? 'A confirmation email is on its way.' : 'Our team will confirm with you.'}`,
         },
       ])
     } catch {
@@ -1143,6 +1161,7 @@ export const useChatBot = ({
     closeBooking,
     selectBookingSlot,
     submitBooking,
+    bookingVisitor,
   }
 }
 
