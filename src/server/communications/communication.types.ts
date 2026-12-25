@@ -44,6 +44,8 @@ export type DeliveryMetadata = {
   /** Weekly report period in the office timezone, YYYY-MM-DD, both days included. */
   from?: string
   to?: string
+  /** The unit match a "unit available" message is about. */
+  unitMatchId?: string
 }
 
 export type NotificationEvent = {

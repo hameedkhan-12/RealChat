@@ -300,6 +300,7 @@ describe('follow-ups (real PostgreSQL)', () => {
     expect(view.data).toMatchObject({ followUpsEnabled: true, followUpDays: [0.5, 2, 5], visitWhatsAppEnabled: false, whatsappConnected: true })
     expect(Object.fromEntries(view.data.templates.map((t) => [t.name, t.status]))).toEqual({
       lead_follow_up: null,
+      unit_available: null,
       visit_reminder: 'APPROVED',
       visit_follow_up: null,
     })

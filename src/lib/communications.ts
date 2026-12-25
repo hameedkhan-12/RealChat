@@ -17,6 +17,7 @@ export type CommunicationEventType =
   | 'VISIT_FOLLOW_UP'
   | 'DAILY_DIGEST'
   | 'WEEKLY_REPORT'
+  | 'UNIT_MATCH'
 
 export type CommunicationDeliveryStatus =
   | 'PENDING'
@@ -60,6 +61,8 @@ export const WHATSAPP_TEMPLATES = {
   VISIT_REMINDER: { name: 'visit_reminder', parameters: 3 },
   // Utility: {{1}} name, {{2}} company.
   VISIT_FOLLOW_UP: { name: 'visit_follow_up', parameters: 2 },
+  // Marketing: {{1}} name, {{2}} unit and project, {{3}} price, {{4}} company.
+  UNIT_MATCH: { name: 'unit_available', parameters: 4 },
 } as const
 
 export function whatsappTemplateFor(
@@ -153,4 +156,5 @@ export const EVENT_TYPE_LABELS: Record<CommunicationEventType, string> = {
   VISIT_FOLLOW_UP: 'After-visit message',
   DAILY_DIGEST: 'Daily leads summary',
   WEEKLY_REPORT: 'Weekly sales report',
+  UNIT_MATCH: 'Unit available message',
 }
