@@ -7,7 +7,8 @@ import { LEADS_PAGE, PIPELINE_PER_STAGE, type LeadFilters, type LeadListPage, ty
 
 /** The filters as a Prisma where, without the stage. */
 export function leadWhere(domainId: string, userId: string, f: LeadFilters, now: Date): Prisma.LeadWhereInput {
-  const where: Prisma.LeadWhereInput = { domainId }
+  // A lead merged into another as a duplicate lives on only in history.
+  const where: Prisma.LeadWhereInput = { domainId, mergedIntoLeadId: null }
   if (f.agent === 'me') where.assignedToUserId = userId
   else if (f.agent === 'none') where.assignedToUserId = null
   else if (f.agent) where.assignedToUserId = f.agent

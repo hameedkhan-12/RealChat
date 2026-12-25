@@ -189,6 +189,8 @@ enum LeadActivityType {
   PAYMENT_PLAN_REVOKED
   UNIT_HELD
   UNIT_SOLD
+  DUPLICATE_FOUND
+  LEAD_MERGED
 }
 
 /**
@@ -515,6 +517,8 @@ model ChatBot {
   dailyDigestEnabled       Boolean        @default(true)
   /// Monday-morning sales report email to the notification addresses.
   weeklyReportEnabled      Boolean        @default(true)
+  /// A buyer who comes back (same phone or email) goes to the agent who already has them.
+  repeatBuyerSameAgent     Boolean        @default(true)
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 }
@@ -541,16 +545,22 @@ model FlowStep {
 }
 
 model Customer {
-  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId   String    @db.Uuid
-  email      String?
-  name       String?
-  phone      String?
-  consentAt  DateTime?
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId             String    @db.Uuid
+  email                String?
+  name                 String?
+  phone                String?
+  consentAt            DateTime?
   /// Asked not to receive marketing messages (replied STOP). Re-contact campaigns skip them.
-  optedOutAt DateTime?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  optedOutAt           DateTime?
+  /// Phone as digits with country code (03xx → 923xx) and lowercased email, kept
+  /// by a database trigger from phone/email. Used to spot the same buyer twice.
+  phoneKey             String?
+  emailKey             String?
+  /// Set when this buyer was merged into another; everything moved there.
+  mergedIntoCustomerId String?   @db.Uuid
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   domain     Domain              @relation(fields: [domainId], references: [id], onDelete: Cascade)
   chatRooms  ChatRoom[]
@@ -562,6 +572,8 @@ model Customer {
   @@index([domainId])
   @@index([domainId, email])
   @@index([domainId, createdAt])
+  @@index([domainId, phoneKey])
+  @@index([domainId, emailKey])
 }
 
 model CustomerResponses {
@@ -880,11 +892,15 @@ model Lead {
   assignedToUserId String?    @db.Uuid
   lostReason       String?
   convertedAt      DateTime?
+  /// Set when this lead turned out to be the same buyer as another lead.
+  mergedIntoLeadId String?    @db.Uuid
   createdAt        DateTime   @default(now())
   updatedAt        DateTime   @updatedAt
 
   domain     Domain             @relation(fields: [domainId], references: [id], onDelete: Cascade)
   customer   Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  mergedInto Lead?              @relation("MergedLeads", fields: [mergedIntoLeadId], references: [id], onDelete: SetNull)
+  mergedFrom Lead[]             @relation("MergedLeads")
   room       ChatRoom           @relation(fields: [roomId], references: [id], onDelete: Cascade)
   project    RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
   assignedTo User?              @relation("AssignedLeads", fields: [assignedToUserId], references: [id], onDelete: SetNull)

@@ -1,5 +1,6 @@
 import { enrollLeadInNurture } from '@/server/follow-ups/nurture'
 import { emitWebhookEvent } from '@/server/webhooks/emit'
+import { repeatBuyerOwner } from '@/server/duplicates'
 import { leadSnapshot } from '@/server/webhooks/payloads'
 import { randomUUID } from 'crypto'
 import type { Prisma, LeadStatus, DomainMemberRole } from '@prisma/client'
@@ -112,6 +113,16 @@ export async function ensureLeadForRoom(db: LeadDb, roomId: string) {
     return existing
   }
 
+  // The same buyer may already be a lead (another chat, WhatsApp, an import).
+  const repeat = await repeatBuyerOwner(db, {
+    domainId: room.domainId,
+    customerId: room.customerId,
+    phone: room.customer.phone,
+    email: room.customer.email,
+    roomId: room.id,
+  })
+  const assignedToUserId = room.assignedToUserId ?? repeat.assignTo
+
   try {
     const lead = await db.lead.create({
       data: {
@@ -120,7 +131,7 @@ export async function ensureLeadForRoom(db: LeadDb, roomId: string) {
         roomId: room.id,
         projectId: room.projectId,
         status: 'NEW',
-        assignedToUserId: room.assignedToUserId,
+        assignedToUserId,
       },
     })
     await db.leadStageHistory.create({
@@ -139,6 +150,34 @@ export async function ensureLeadForRoom(db: LeadDb, roomId: string) {
         metadata: { roomId: room.id },
       },
     })
+    if (repeat.match) {
+      const found = await db.leadActivity.create({
+        data: {
+          leadId: lead.id,
+          domainId: room.domainId,
+          type: 'DUPLICATE_FOUND',
+          metadata: {
+            leadId: repeat.match.leadId,
+            customerId: repeat.match.customerId,
+            matchedBy: repeat.match.matchedBy,
+            assignedToUserId: !room.assignedToUserId && repeat.assignTo ? repeat.assignTo : null,
+          },
+        },
+        select: { id: true },
+      })
+      if (!room.assignedToUserId && repeat.assignTo) {
+        // Tell the agent their buyer is back.
+        const agent = await db.user.findUnique({ where: { id: repeat.assignTo }, select: { email: true } })
+        await enqueueBusinessNotifications(db, {
+          domainId: room.domainId,
+          eventType: 'LEAD_ASSIGNED',
+          leadId: lead.id,
+          roomId: room.id,
+          occurrenceKey: found.id,
+          emailRecipient: agent?.email,
+        })
+      }
+    }
     // Same transaction as the business operation, and idempotent by leadId /
     // dedupeKey. Attribution is captured from the existing ChatRoom fields.
     await ensureLeadAttribution(db, lead)

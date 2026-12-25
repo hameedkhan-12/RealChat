@@ -4,6 +4,7 @@ import { client } from '@/lib/prisma'
 import { HttpError } from '@/lib/http'
 import { logger } from '@/lib/logger'
 import { normalizeBsuid, normalizeWhatsAppId } from '@/lib/communications'
+import { phoneKey } from '@/lib/contact-keys'
 import { publishMessageCreated, publishMessageUpdated } from '@/server/conversation-ownership'
 import { isAgentActive } from '@/server/agent/run'
 import { confirmOptOut, handleReactivationReply } from '@/server/reactivation'
@@ -95,16 +96,14 @@ async function resolveCustomer(input: ChannelContext & SenderIds & { name: strin
   if (known) return known.customerId
 
   if (input.waId) {
-    // Only an exact, unambiguous match inside this domain may be reused. A
-    // partial phone match or multiple matches always creates a fresh customer.
-    const candidates = await client.customer.findMany({
-      where: { domainId: input.domainId, phone: { not: null } },
-      select: { id: true, phone: true },
-      take: 500,
+    // Only an exact, unambiguous match inside this domain may be reused: the
+    // same number given in a website chat (any format: 03xx, +92, 0092) is
+    // the same buyer. Two or more matches always create a fresh customer.
+    const matches = await client.customer.findMany({
+      where: { domainId: input.domainId, phoneKey: phoneKey(input.waId), mergedIntoCustomerId: null },
+      select: { id: true },
+      take: 2,
     })
-    const matches = candidates.filter(
-      (candidate) => normalizeWhatsAppId(candidate.phone) === input.waId
-    )
     if (matches.length === 1) return matches[0].id
   }
 
