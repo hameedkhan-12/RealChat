@@ -204,6 +204,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
     flow, locale, realtimeConnected, realtimeAvailable,
     bookingOpen, bookingLoading, bookingError, bookingSlots, bookingSelected,
     bookingSubmitting, bookingConfirmed, closeBooking, selectBookingSlot, submitBooking, bookingVisitor,
+    bookingVideoOffered, bookingTimezone,
     openBooking, startFlow, startMenuVisible, callbackOffered, callbackSubmitting, requestCallback,
   } = useChatBot({ publicKey, pageUrl, utm, referrer, gclid, fbclid, locale: lang })
 
@@ -228,6 +229,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
   const [bookingEmail, setBookingEmail] = useState('')
   const [bookingPhone, setBookingPhone] = useState('')
   const [editingDetails, setEditingDetails] = useState(false)
+  const [bookingVideo, setBookingVideo] = useState(false)
   // Known details from the chat fill the form; the visitor can still change them.
   const [prefilledFor, setPrefilledFor] = useState<typeof bookingVisitor | null>(null)
   if (prefilledFor !== bookingVisitor) {
@@ -394,7 +396,7 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
         slots={bookingSlots}
         loading={bookingLoading}
         error={bookingError}
-        timezone={config?.domain.timezone}
+        timezone={bookingTimezone || config?.domain.timezone}
         onSelectSlot={(slot) => selectBookingSlot(slot)}
         onRetry={openBooking}
       />
@@ -419,11 +421,12 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
               {bookingConfirmed ? (
                 <div className="flex flex-col items-center justify-center h-full text-center gap-3">
                   <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center text-xl">✓</div>
-                  <h3 className="font-bold text-sm text-neutral-900">You&apos;re booked!</h3>
+                  <h3 className="font-bold text-sm text-neutral-900">{bookingConfirmed.video ? 'Your video call is booked!' : "You're booked!"}</h3>
                   <p className="text-[12.5px] text-neutral-600">
                     {bookingConfirmed.dateLocal} at {bookingConfirmed.startLocal}
                     {bookingConfirmed.timezone ? ` (${bookingConfirmed.timezone})` : ''}
                   </p>
+                  {bookingConfirmed.officeLocal && <p className="text-[11.5px] text-neutral-500">{bookingConfirmed.officeLocal}</p>}
                   <button type="button" onClick={closeBooking} className="mt-2 px-4 py-2 rounded-xl bg-black text-white text-xs font-semibold">
                     Done
                   </button>
@@ -434,8 +437,8 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                     e.preventDefault()
                     void submitBooking(
                       showDetailsForm
-                        ? { name: bookingName.trim(), email: bookingEmail.trim(), phone: bookingPhone.trim() }
-                        : {}
+                        ? { name: bookingName.trim(), email: bookingEmail.trim(), phone: bookingPhone.trim(), video: bookingVideo }
+                        : { video: bookingVideo }
                     )
                   }}
                   className="flex flex-col gap-3"
@@ -445,7 +448,30 @@ export default function ChatWidget({ publicKey, pageUrl, utm, referrer, gclid, f
                     <p className="text-sm font-semibold text-neutral-900">
                       {bookingSelected.dateLocal} · {bookingSelected.startLocal}–{bookingSelected.endLocal}
                     </p>
+                    {bookingSelected.officeLocal && (
+                      <p className="text-[11px] text-neutral-500">Your time · {bookingSelected.officeLocal}</p>
+                    )}
                   </div>
+                  {bookingVideoOffered && (
+                    <div role="radiogroup" aria-label="How would you like to see it?" className="grid grid-cols-2 gap-2">
+                      {[
+                        { video: false, label: 'Visit in person', hint: 'Come to the site or office' },
+                        { video: true, label: 'Video call', hint: 'See it live from anywhere' },
+                      ].map((o) => (
+                        <button
+                          key={o.label}
+                          type="button"
+                          role="radio"
+                          aria-checked={bookingVideo === o.video}
+                          onClick={() => setBookingVideo(o.video)}
+                          className={`rounded-xl border p-2.5 text-left ${bookingVideo === o.video ? 'border-neutral-900 bg-neutral-900 text-white' : 'bg-white text-neutral-800'}`}
+                        >
+                          <span className="block text-xs font-semibold">{o.label}</span>
+                          <span className={`block text-[11px] ${bookingVideo === o.video ? 'text-neutral-300' : 'text-neutral-500'}`}>{o.hint}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {showDetailsForm ? (
                     <>
                       <div>

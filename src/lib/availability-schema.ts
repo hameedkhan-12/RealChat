@@ -23,6 +23,17 @@ export const BookingSettingsSchema = z.object({
   minNoticeHours: z.number().int().min(0).max(720),
   maxDaysAhead: z.number().int().min(1).max(365),
   timezone: IanaTimezoneSchema,
+  // Optional so a save from an older screen keeps working.
+  videoVisitsEnabled: z.boolean().default(false),
+  videoMeetingUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .url()
+    .refine((v) => /^https:\/\//i.test(v), 'HTTPS_ONLY')
+    .nullable()
+    .or(z.literal('').transform(() => null))
+    .default(null),
 })
 
 export const SaveAvailabilitySchema = z

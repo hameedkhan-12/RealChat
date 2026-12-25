@@ -16,6 +16,9 @@ const row = (id: string, startsAt: string, status: AppointmentRow['status'] = 'C
   agent: null,
   customerId: null,
   lead: null,
+  video: false,
+  meetingUrl: null,
+  visitorTimezone: null,
 })
 
 describe('appointments', () => {

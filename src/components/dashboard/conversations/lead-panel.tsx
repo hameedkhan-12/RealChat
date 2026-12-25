@@ -11,6 +11,7 @@ import type { ConversationLeadPanel } from '@/server/conversations/lead-panel'
 import { cn } from '@/lib/utils'
 import { dueText, shortDate } from '@/lib/chat-time'
 import { LeadQualification, type QualificationView } from './lead-qualification'
+import { BuyerAbroad } from '@/components/dashboard/leads/buyer-abroad'
 
 type Question = { id: string; question: string; answered: string | null }
 
@@ -114,6 +115,7 @@ export function LeadPanel({ roomId, role, panel, project, qualification, questio
                 )}
                 {!customer.phone && !customer.email && <p>No phone or email yet</p>}
               </div>
+              <BuyerAbroad phone={customer.phone} className="mt-1.5" />
             </div>
           </div>
           {panel.lead && !onLeadPage && (

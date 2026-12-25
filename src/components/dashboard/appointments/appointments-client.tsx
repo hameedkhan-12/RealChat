@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useMemo, useState } from 'react'
-import { CalendarX2, Check, MessageSquare, Phone, UserX, X } from 'lucide-react'
+import { CalendarX2, Check, MessageSquare, Phone, UserX, Video, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { onSetAppointmentOutcome } from '@/actions/appointment'
 import {
@@ -18,6 +18,7 @@ import {
 import { BOOKING_STATUS, outcomesFor, splitAppointments, type AppointmentRow, type BookingOutcome } from '@/lib/appointments'
 import { clockTime, dayKey, dayLabel } from '@/lib/chat-time'
 import { cn } from '@/lib/utils'
+import { clock, clocksDiffer, zoneLabel } from '@/lib/overseas'
 
 type Props = { domainId: string; initialRows: AppointmentRow[]; timeZone: string; nowIso: string }
 
@@ -163,6 +164,11 @@ function Section({
                 <div className="w-28 shrink-0">
                   <p className="text-sm font-medium tabular-nums">{clockTime(r.startsAt, timeZone)}</p>
                   <p className="text-xs text-muted-foreground">{visitDay(r.startsAt, now, timeZone)}</p>
+                  {r.visitorTimezone && clocksDiffer(new Date(r.startsAt), timeZone, r.visitorTimezone) && (
+                    <p className="text-xs text-muted-foreground" title="The buyer's own clock">
+                      {clock(new Date(r.startsAt), r.visitorTimezone)} {zoneLabel(r.visitorTimezone)}
+                    </p>
+                  )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -174,6 +180,11 @@ function Section({
                       <span className="truncate text-sm font-medium">{r.name}</span>
                     )}
                     <span className={cn('inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset', status.className)}>{status.label}</span>
+                    {r.video && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-700 ring-1 ring-inset ring-violet-600/20 dark:bg-violet-500/10 dark:text-violet-300 dark:ring-violet-400/20">
+                        <Video className="size-3" /> {r.meetingUrl ? 'Video call' : 'WhatsApp video'}
+                      </span>
+                    )}
                   </div>
                   <p className="truncate text-xs text-muted-foreground">
                     {[r.phone, r.email, r.agent && `with ${r.agent}`].filter(Boolean).join(' · ') || 'No contact details'}
@@ -181,6 +192,11 @@ function Section({
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  {r.video && r.meetingUrl && r.status === 'CONFIRMED' && (
+                    <a href={r.meetingUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-8 items-center gap-1 rounded-lg border bg-card px-2.5 text-xs font-medium text-violet-700 hover:bg-violet-50 dark:text-violet-300 dark:hover:bg-violet-500/10">
+                      <Video className="size-3.5" /> Join
+                    </a>
+                  )}
                   {r.phone && (
                     <a href={`tel:${r.phone}`} className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={`Call ${r.name}`}>
                       <Phone className="size-4" />

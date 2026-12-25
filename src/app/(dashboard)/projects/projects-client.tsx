@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useState, useTransition } from 'react'
-import { BookOpen, Building2, ChevronRight, FileUp, Loader2, MapPin, MessageSquare, MoreHorizontal, Plus, Target } from 'lucide-react'
+import { BookOpen, Building2, ChevronRight, FileUp, Loader2, MapPin, MessageSquare, MoreHorizontal, Plus, ShieldCheck, Target } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   onArchiveRealEstateProject,
@@ -207,6 +207,9 @@ export function ProjectsClient({ domainId, canManage, initialProjects }: Props) 
                 <DropdownMenuItem asChild>
                   <Link href={`/projects/${p.id}/units`}>Units and prices</Link>
                 </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href={`/projects/${p.id}/approvals`}>Approvals and buyer page</Link>
+                </DropdownMenuItem>
                 {p.status === 'ARCHIVED' ? (
                   <DropdownMenuItem onSelect={() => void setStatus(p, 'RESTORE')}>Restore</DropdownMenuItem>
                 ) : (
@@ -240,6 +243,9 @@ export function ProjectsClient({ domainId, canManage, initialProjects }: Props) 
           <Link href={`/projects/${p.id}/units`} className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
             {u.total ? 'Units and prices' : canManage ? 'Add units and prices' : 'Units'}
             <ChevronRight className="size-3.5" />
+          </Link>
+          <Link href={`/projects/${p.id}/approvals`} className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground">
+            <ShieldCheck className="size-3.5" /> Approvals
           </Link>
           <Link href="/knowledge" className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground">
             <BookOpen className="size-3.5" /> {p._count?.knowledgeItems ?? 0} answers

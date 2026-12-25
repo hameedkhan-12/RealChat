@@ -75,11 +75,12 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ]
 
-const DETAIL_PAGES: { prefix: string; title: string; parent: string }[] = [
+const DETAIL_PAGES: { prefix: string; title: string; parent: string; suffix?: string }[] = [
   { prefix: '/conversations/', title: 'Conversation', parent: '/conversations' },
   { prefix: '/leads/duplicates', title: 'Duplicate buyers', parent: '/leads' },
   { prefix: '/leads/', title: 'Lead', parent: '/leads' },
   { prefix: '/reactivation/', title: 'Campaign', parent: '/reactivation' },
+  { prefix: '/projects/', suffix: '/approvals', title: 'Approvals', parent: '/projects' },
   { prefix: '/projects/', title: 'Units', parent: '/projects' },
 ]
 
@@ -95,7 +96,7 @@ export function pageMeta(pathname: string): PageMeta {
     }
   }
   for (const detail of DETAIL_PAGES) {
-    if (pathname.startsWith(detail.prefix)) {
+    if (pathname.startsWith(detail.prefix) && (!detail.suffix || pathname.endsWith(detail.suffix))) {
       const parent = pageMeta(detail.parent)
       return { group: parent.group, title: detail.title, description: '', parent: { label: parent.title, href: detail.parent } }
     }

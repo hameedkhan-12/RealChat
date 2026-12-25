@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useRef, useState, useTransition } from 'react'
 import type { LeadStatus } from '@prisma/client'
-import { CalendarClock, Download, Globe, Loader2, MessageCircle, MoreHorizontal, Search } from 'lucide-react'
+import { CalendarClock, Download, Globe, Loader2, MessageCircle, MoreHorizontal, Plane, Search } from 'lucide-react'
 import { onGetLeadsPage } from '@/actions/leads'
 import { onDeleteLead, onExportLeadsCSV } from '@/actions/settings'
 import {
@@ -111,7 +111,7 @@ export function LeadsClient({ domainId, filters, page, members, currentUserId, c
     URL.revokeObjectURL(url)
   }
 
-  const filtered = Boolean(filters.q || filters.stage || filters.agent || filters.channel || filters.overdue)
+  const filtered = Boolean(filters.q || filters.stage || filters.agent || filters.channel || filters.overdue || filters.abroad)
   const select = 'h-9 rounded-lg border bg-card px-2.5 text-sm shadow-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20'
 
   return (
@@ -193,6 +193,18 @@ export function LeadsClient({ domainId, filters, page, members, currentUserId, c
         </button>
         <button
           type="button"
+          aria-pressed={filters.abroad}
+          onClick={() => apply({ abroad: !filters.abroad })}
+          title="Buyers with a foreign phone number"
+          className={cn(
+            'inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium shadow-xs transition-colors',
+            filters.abroad ? 'border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/10 dark:text-violet-300' : 'bg-card hover:bg-muted'
+          )}
+        >
+          <Plane className="size-4" aria-hidden /> Abroad
+        </button>
+        <button
+          type="button"
           onClick={() => void onExport()}
           disabled={page.total === 0}
           className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-lg border bg-card px-3 text-sm font-medium shadow-xs hover:bg-muted disabled:opacity-50"
@@ -255,6 +267,7 @@ export function LeadsClient({ domainId, filters, page, members, currentUserId, c
                             </Link>
                             <p className="truncate text-xs text-muted-foreground">
                               {l.phone || l.email || 'No contact yet'}
+                              {l.country && <span className="ml-1.5 rounded bg-violet-50 px-1 py-px text-[11px] font-medium text-violet-700 dark:bg-violet-500/10 dark:text-violet-300">{l.country}</span>}
                               <span className="sr-only"> · {whatsapp ? 'WhatsApp' : 'Website chat'}</span>
                             </p>
                           </div>

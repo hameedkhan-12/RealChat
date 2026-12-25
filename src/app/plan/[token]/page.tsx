@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import Image from 'next/image'
 import { notFound } from 'next/navigation'
-import { Building2, CalendarClock, MapPin } from 'lucide-react'
+import { Building2, CalendarClock, ExternalLink, MapPin, ShieldCheck } from 'lucide-react'
 import { formatMoney, pkrInWords, scheduleTotal } from '@/lib/payment-plans'
 import { getPublicPaymentPlan } from '@/server/payment-plans'
 import { PlanViewBeacon } from './view-beacon'
@@ -104,6 +104,28 @@ export default async function PaymentPlanPage({ params }: Props) {
             <span className="tabular-nums">{formatMoney(sum, plan.currency)}</span>
           </div>
         </section>
+
+        {plan.approvals.length > 0 && (
+          <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-zinc-200">
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <ShieldCheck className="size-5 text-emerald-600" aria-hidden /> Approvals
+            </h2>
+            <p className="mt-1 text-sm text-zinc-600">Check each one with the authority that issued it before you pay.</p>
+            <ul className="mt-3 space-y-2">
+              {plan.approvals.map((a, i) => (
+                <li key={i} className="text-sm">
+                  <span className="font-medium">{a.title}</span>
+                  <span className="text-zinc-500"> · {a.authority}{a.reference ? ` · Ref. ${a.reference}` : ''}</span>
+                  {a.verifyUrl && (
+                    <a href={a.verifyUrl} target="_blank" rel="noopener noreferrer nofollow" className="ml-2 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline">
+                      Check <ExternalLink className="size-3" aria-hidden />
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {plan.note && (
           <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-zinc-200">

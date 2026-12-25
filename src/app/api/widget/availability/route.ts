@@ -27,6 +27,7 @@ export const GET = handle(async (req: Request): Promise<NextResponse> => {
       minNoticeHours: true,
       maxDaysAhead: true,
       timezone: true,
+      videoVisitsEnabled: true,
     },
   })
   if (!domain) throw new HttpError(404, 'DOMAIN_NOT_FOUND')
@@ -52,5 +53,5 @@ export const GET = handle(async (req: Request): Promise<NextResponse> => {
   // only for what is missing. Their own details, to their own session.
   const visitor = { name: customer?.name ?? null, email: customer?.email ?? null, phone: customer?.phone ?? null }
 
-  return NextResponse.json({ ok: true, slots, timezone: domain.timezone, visitor })
+  return NextResponse.json({ ok: true, slots, timezone: domain.timezone, videoVisits: domain.videoVisitsEnabled, visitor })
 })

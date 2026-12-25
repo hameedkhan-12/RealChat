@@ -174,6 +174,42 @@ export function BookingRules({ settings, onChange, readOnly, timezoneChanged }: 
           Changing timezone moves your weekly hours to the new clock. Existing bookings keep their exact time.
         </p>
       </Field>
+
+      <div className="space-y-3 rounded-lg border p-3">
+        <label className="flex items-start gap-3">
+          <input
+            type="checkbox"
+            className="mt-0.5 size-4 accent-primary"
+            disabled={readOnly}
+            checked={settings.videoVisitsEnabled}
+            onChange={(e) => set('videoVisitsEnabled', e.target.checked)}
+          />
+          <span>
+            <span className="block text-sm font-medium">Offer video calls</span>
+            <span className="block text-xs text-muted-foreground">
+              Buyers abroad can book a video walkthrough in the same hours instead of a site visit. They see times on their own clock.
+            </span>
+          </span>
+        </label>
+        {settings.videoVisitsEnabled && (
+          <Field
+            id="video-meeting-url"
+            label="Meeting link (optional)"
+            hint="A Google Meet or Zoom room link sent with every video call. Leave it empty to call buyers on WhatsApp video."
+          >
+            <input
+              id="video-meeting-url"
+              type="url"
+              inputMode="url"
+              placeholder="https://meet.google.com/abc-defg-hij"
+              className={selectClass}
+              disabled={readOnly}
+              value={settings.videoMeetingUrl ?? ''}
+              onChange={(e) => set('videoMeetingUrl', e.target.value || null)}
+            />
+          </Field>
+        )}
+      </div>
     </div>
   )
 }

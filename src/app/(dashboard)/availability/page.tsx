@@ -39,7 +39,7 @@ const errorText = (error?: string) => {
     case 'FORBIDDEN':
       return 'Only an owner can change availability.'
     case 'VALIDATION':
-      return 'Some values are invalid. Check the highlighted times.'
+      return 'Some values are invalid. Check the highlighted times, and that the meeting link starts with https://.'
     case 'UNAUTHORIZED':
       return 'Your session expired. Please sign in again.'
     default:

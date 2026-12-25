@@ -30,7 +30,7 @@ import {
 import { buildDigestData } from '@/server/follow-ups/digest'
 import { buildWeeklyReportEmail } from './templates/weekly-report'
 import { weeklyReportFor } from '@/server/reports/weekly'
-import { formatVisitTime } from '@/server/follow-ups/time'
+import { visitWhen } from '@/lib/overseas'
 import { unitTitle } from '@/lib/units'
 import { priceLabel } from '@/lib/unit-match'
 
@@ -167,7 +167,7 @@ export async function renderNotification(
     if (!metadata.bookingId) return null
     const booking = await client.booking.findFirst({
       where: { id: metadata.bookingId, domainId: delivery.domainId },
-      select: { status: true, name: true, startsAt: true },
+      select: { status: true, name: true, startsAt: true, visitorTimezone: true, mode: true, meetingUrl: true },
     })
     // A visit cancelled after the message was queued gets nothing. The after-visit
     // message still goes once staff have marked the visit visited or a no-show.
@@ -179,10 +179,16 @@ export async function renderNotification(
         ? { channel: 'EMAIL', content: buildVisitFollowUpEmail(base) }
         : whatsapp('VISIT_FOLLOW_UP', buildVisitFollowUpWhatsAppParameters(base))
     }
-    const when = formatVisitTime(booking.startsAt, company.timezone)
+    // On the buyer's own clock when they booked from another zone.
+    const when = visitWhen(booking.startsAt, company.timezone, booking.visitorTimezone)
+    const video = booking.mode === 'VIDEO' ? { url: booking.meetingUrl } : null
     return delivery.channel === 'EMAIL'
-      ? { channel: 'EMAIL', content: buildVisitReminderEmail({ ...base, when, reminder: metadata.reminder ?? '24h' }) }
-      : whatsapp('VISIT_REMINDER', buildVisitReminderWhatsAppParameters({ ...base, when }))
+      ? { channel: 'EMAIL', content: buildVisitReminderEmail({ ...base, when, video, reminder: metadata.reminder ?? '24h' }) }
+      : whatsapp(
+          'VISIT_REMINDER',
+          // The approved template has one slot for the time; a video call rides along in it.
+          buildVisitReminderWhatsAppParameters({ ...base, when: video ? `${when}, by video call${video.url ? ` (${video.url})` : ' on WhatsApp'}` : when }),
+        )
   }
   if (delivery.eventType === 'WEEKLY_REPORT') {
     if (delivery.channel !== 'EMAIL' || !metadata.from || !metadata.to) return null

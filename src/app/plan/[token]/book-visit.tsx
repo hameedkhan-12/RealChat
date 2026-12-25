@@ -2,14 +2,17 @@
 
 import { useMemo, useState } from 'react'
 import { CalendarCheck, Loader2 } from 'lucide-react'
+import { browserZone, localizeStart } from '@/lib/overseas'
 
-type Slot = { startsAt: string; date: string; time: string }
+/** `date` and `time` are on the buyer's clock; `officeLocal` is the office's when it differs. */
+type Slot = { startsAt: string; date: string; time: string; officeLocal?: string }
 
 const ERRORS: Record<string, string> = {
   SLOT_UNAVAILABLE: 'Someone just took that time. Please pick another.',
   RATE_LIMITED: 'Too many tries. Please wait a few minutes.',
   PLAN_EXPIRED: 'This offer has ended. Please contact the sales team.',
   VALIDATION: 'Please check your name and phone number.',
+  VIDEO_VISITS_OFF: 'Video calls are not available right now. Please book a visit instead.',
 }
 
 function dayLabel(date: string) {
@@ -28,6 +31,9 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
   const [error, setError] = useState<string | null>(null)
   const [booked, setBooked] = useState<Slot | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [videoOffered, setVideoOffered] = useState(false)
+  const [video, setVideo] = useState(false)
+  const [localTimes, setLocalTimes] = useState(false)
 
   const days = useMemo(() => {
     const map = new Map<string, Slot[]>()
@@ -44,8 +50,15 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
       const res = await fetch(`/api/plan/${encodeURIComponent(token)}/availability`, { cache: 'no-store' })
       const body = await res.json()
       if (!res.ok || !body.ok) throw new Error(body.error ?? 'FAILED')
-      setSlots(body.slots)
-      setDay(body.slots[0]?.date ?? null)
+      const zone = browserZone()
+      const shown: Slot[] = (body.slots as Slot[]).map((s) => {
+        const local = localizeStart(s.startsAt, body.timezone, zone)
+        return local ? { ...s, ...local } : s
+      })
+      setSlots(shown)
+      setLocalTimes(shown.some((s) => s.officeLocal))
+      setVideoOffered(body.videoVisits === true)
+      setDay(shown[0]?.date ?? null)
     } catch (e) {
       setError(ERRORS[(e as Error).message] ?? 'Could not load visit times. Please try again.')
     } finally {
@@ -67,7 +80,8 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
           name: form.name,
           phone: form.phone,
           email: form.email || undefined,
-          visitorTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          visitorTimezone: browserZone() ?? undefined,
+          mode: video && videoOffered ? 'VIDEO' : undefined,
         }),
       })
       const body = await res.json().catch(() => ({}))
@@ -91,10 +105,11 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
     return (
       <section className="rounded-2xl bg-emerald-50 p-6 text-emerald-900 ring-1 ring-emerald-200" role="status">
         <p className="flex items-center gap-2 font-semibold">
-          <CalendarCheck className="size-5" aria-hidden /> Your visit is booked
+          <CalendarCheck className="size-5" aria-hidden /> {video ? 'Your video call is booked' : 'Your visit is booked'}
         </p>
         <p className="mt-1 text-sm">
-          {dayLabel(booked.date)} at {booked.time}. {company} will confirm with you shortly.
+          {dayLabel(booked.date)} at {booked.time}
+          {booked.officeLocal ? ` your time (${booked.officeLocal})` : ''}. {company} will confirm with you shortly.
         </p>
       </section>
     )
@@ -102,7 +117,7 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
 
   return (
     <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-zinc-200">
-      <h2 className="text-base font-semibold">See it in person</h2>
+      <h2 className="text-base font-semibold">{videoOffered ? 'See it in person or on video' : 'See it in person'}</h2>
       <p className="mt-1 text-sm text-zinc-600">
         {alreadyBooked ? 'You already booked a visit. You can book another time if you need to.' : 'Pick a time that suits you and we will show you the property.'}
       </p>
@@ -123,6 +138,27 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
         <p className="mt-4 text-sm text-zinc-600">{error ?? 'No open times in the next two weeks. The sales team will arrange one with you.'}</p>
       ) : (
         <form onSubmit={submit} className="mt-4 space-y-4">
+          {videoOffered && (
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="How would you like to see it?">
+              {[
+                { v: false, label: 'Visit in person', hint: 'At the site or office' },
+                { v: true, label: 'Video call', hint: 'A live walkthrough from anywhere' },
+              ].map((o) => (
+                <button
+                  key={o.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={video === o.v}
+                  onClick={() => setVideo(o.v)}
+                  className={`rounded-xl p-3 text-left ring-1 transition ${video === o.v ? 'bg-indigo-600 text-white ring-indigo-600' : 'bg-white text-zinc-800 ring-zinc-300 hover:bg-zinc-50'}`}
+                >
+                  <span className="block text-sm font-semibold">{o.label}</span>
+                  <span className={`block text-xs ${video === o.v ? 'text-indigo-100' : 'text-zinc-500'}`}>{o.hint}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {localTimes && <p className="text-xs text-zinc-500">Times are on your own clock.</p>}
           <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="radiogroup" aria-label="Day">
             {days.map(([d]) => (
               <button
@@ -151,6 +187,7 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
                 className={`rounded-lg px-2 py-2 text-sm tabular-nums ring-1 transition ${slot?.startsAt === s.startsAt ? 'bg-indigo-600 text-white ring-indigo-600' : 'bg-white text-zinc-700 ring-zinc-300 hover:bg-zinc-50'}`}
               >
                 {s.time}
+                {s.officeLocal && <span className="block text-[10px] opacity-70">{s.officeLocal}</span>}
               </button>
             ))}
           </div>
@@ -175,7 +212,7 @@ export function BookVisit({ token, alreadyBooked, company }: { token: string; al
                 className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60 sm:col-span-2"
               >
                 {submitting && <Loader2 className="size-4 animate-spin" aria-hidden />}
-                Book {dayLabel(slot.date)} at {slot.time}
+                {video && videoOffered ? 'Book a video call' : 'Book'} {dayLabel(slot.date)} at {slot.time}
               </button>
             </div>
           )}

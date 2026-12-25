@@ -140,6 +140,8 @@ describe('checkSlotConflict', () => {
       notes: null,
       phone: null,
       visitorTimezone: null,
+      mode: 'SITE',
+      meetingUrl: null,
       cancelledAt: null,
       reminder24hSentAt: null,
       reminder1hSentAt: null,

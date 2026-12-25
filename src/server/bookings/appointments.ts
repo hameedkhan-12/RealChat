@@ -24,6 +24,9 @@ export async function listAppointments(domainId: string): Promise<AppointmentRow
     endsAt: true,
     status: true,
     notes: true,
+    mode: true,
+    meetingUrl: true,
+    visitorTimezone: true,
     customerId: true,
     customer: { select: { name: true } },
     assignedTo: { select: { fullname: true } },
@@ -56,6 +59,9 @@ export async function listAppointments(domainId: string): Promise<AppointmentRow
     agent: b.assignedTo?.fullname ?? null,
     customerId: b.customerId,
     lead: b.customerId ? (leadOf.get(b.customerId) ?? null) : null,
+    video: b.mode === 'VIDEO',
+    meetingUrl: b.meetingUrl,
+    visitorTimezone: b.visitorTimezone,
   }))
 }
 

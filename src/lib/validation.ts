@@ -131,6 +131,7 @@ export const BookingBody = z.object({
   email: EmailSchema.optional(),
   phone: PhoneSchema.optional(),
   visitorTimezone: IanaTimezoneSchema.optional(),
+  mode: z.enum(['SITE', 'VIDEO']).optional(),
 })
 
 export const ManageCancelBody = z.object({

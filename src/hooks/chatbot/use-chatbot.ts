@@ -7,6 +7,7 @@ import type { WidgetConfigResponse } from '@/lib/validation'
 import Pusher from 'pusher-js'
 import { CHANNEL, type MessageCreatedEvent, type RoomUpdatedEvent } from '@/lib/conversation-events'
 import { widgetStorageKey } from '@/lib/widget-storage'
+import { browserZone, localizeSlots } from '@/lib/overseas'
 
 const REALTIME_AVAILABLE = Boolean(process.env.NEXT_PUBLIC_PUSHER_KEY && process.env.NEXT_PUBLIC_PUSHER_CLUSTER)
 
@@ -32,6 +33,8 @@ export type BookingSlotView = {
   startLocal: string
   endLocal: string
   dateLocal: string
+  /** The office's clock, when the slot is shown on the visitor's own. */
+  officeLocal?: string
 }
 
 export type BookingConfirmedView = {
@@ -40,6 +43,8 @@ export type BookingConfirmedView = {
   timezone: string
   /** A confirmation email was sent (the visitor gave an email). */
   emailed?: boolean
+  officeLocal?: string
+  video?: boolean
 }
 
 type UseChatBotReturn = {
@@ -98,9 +103,13 @@ type UseChatBotReturn = {
   openBooking: () => void
   closeBooking: () => void
   selectBookingSlot: (slot: BookingSlotView | null) => void
-  submitBooking: (input: BookingDetails) => Promise<void>
+  submitBooking: (input: BookingDetails & { video?: boolean }) => Promise<void>
   /** What the chat already knows about the visitor (from the questions), loaded with the slots. */
   bookingVisitor: BookingDetails
+  /** The website offers video calls as well as site visits. */
+  bookingVideoOffered: boolean
+  /** The zone the slots are shown in (the visitor's when it differs from the office's). */
+  bookingTimezone: string
 }
 
 export type BookingDetails = { name?: string; email?: string; phone?: string }
@@ -230,6 +239,8 @@ export const useChatBot = ({
   const [bookingError, setBookingError] = useState<string | null>(null)
   const [bookingSlots, setBookingSlots] = useState<BookingSlotView[]>([])
   const [bookingVisitor, setBookingVisitor] = useState<BookingDetails>({})
+  const [bookingVideoOffered, setBookingVideoOffered] = useState(false)
+  const [bookingTimezone, setBookingTimezone] = useState('')
   const [bookingSelected, setBookingSelected] = useState<BookingSlotView | null>(null)
   const [bookingSubmitting, setBookingSubmitting] = useState(false)
   const [bookingConfirmed, setBookingConfirmed] = useState<BookingConfirmedView | null>(null)
@@ -845,7 +856,13 @@ export const useChatBot = ({
         )
         return
       }
-      setBookingSlots(Array.isArray(data.slots) ? data.slots : [])
+      const officeZone = typeof data.timezone === 'string' ? data.timezone : config?.domain.timezone ?? ''
+      const visitorZone = browserZone()
+      const slots: BookingSlotView[] = Array.isArray(data.slots) ? data.slots : []
+      const shown = localizeSlots(slots, officeZone, visitorZone)
+      setBookingSlots(shown)
+      setBookingTimezone(shown.some((s) => s.officeLocal) && visitorZone ? visitorZone : officeZone)
+      setBookingVideoOffered(data.videoVisits === true)
       const v = data.visitor ?? {}
       setBookingVisitor({ name: v.name || undefined, email: v.email || undefined, phone: v.phone || undefined })
     } catch {
@@ -868,7 +885,7 @@ export const useChatBot = ({
     setBookingSelected(slot)
   }
 
-  const submitBooking = async (input: BookingDetails) => {
+  const submitBooking = async (input: BookingDetails & { video?: boolean }) => {
     if (!sessionToken || !bookingSelected || bookingSubmitting) return
     const slot = bookingSelected
     setBookingSubmitting(true)
@@ -890,6 +907,7 @@ export const useChatBot = ({
           email: input.email || undefined,
           phone: input.phone || undefined,
           visitorTimezone,
+          mode: input.video && bookingVideoOffered ? 'VIDEO' : undefined,
         }),
       })
       const data = await res.json().catch(() => null)
@@ -906,6 +924,8 @@ export const useChatBot = ({
                   ? 'Please enter your name.'
                   : code === 'CONTACT_REQUIRED'
                     ? 'Please enter a phone number or email so we can reach you.'
+                    : code === 'VIDEO_VISITS_OFF'
+                      ? 'Video calls are not available right now. Please book a visit instead.'
                     : res.status === 400
                       ? 'Please check your details.'
                       : 'Could not confirm the booking. Please try again.',
@@ -917,14 +937,16 @@ export const useChatBot = ({
         emailed,
         dateLocal: slot.dateLocal,
         startLocal: slot.startLocal,
-        timezone: config?.domain.timezone ?? '',
+        officeLocal: slot.officeLocal,
+        timezone: bookingTimezone || config?.domain.timezone || '',
+        video: Boolean(input.video && bookingVideoOffered),
       })
       setBookingSelected(null)
       setOnChats((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: `Booked for ${slot.dateLocal} at ${slot.startLocal}. ${emailed ? 'A confirmation email is on its way.' : 'Our team will confirm with you.'}`,
+          content: `${input.video && bookingVideoOffered ? 'Video call booked' : 'Booked'} for ${slot.dateLocal} at ${slot.startLocal}${slot.officeLocal ? ` your time (${slot.officeLocal})` : ''}. ${emailed ? 'A confirmation email is on its way.' : 'Our team will confirm with you.'}`,
         },
       ])
     } catch {
@@ -1208,6 +1230,8 @@ export const useChatBot = ({
     selectBookingSlot,
     submitBooking,
     bookingVisitor,
+    bookingVideoOffered,
+    bookingTimezone,
   }
 }
 

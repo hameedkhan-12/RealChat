@@ -46,15 +46,19 @@ export function buildLeadNurtureWhatsAppParameters(ctx: Base & { projectName: st
   return [ctx.customerName?.split(' ')[0] || 'there', ctx.projectName ?? 'our projects', ctx.companyName]
 }
 
-export function buildVisitReminderEmail(ctx: Base & { when: string; reminder: '24h' | '1h' }) {
+export function buildVisitReminderEmail(
+  ctx: Base & { when: string; reminder: '24h' | '1h'; video?: { url: string | null } | null },
+) {
   const soon = ctx.reminder === '1h' ? 'in about an hour' : 'tomorrow'
+  const kind = ctx.video ? 'video call' : 'visit'
   const rows: EmailRow[] = [{ label: 'When', value: ctx.when }]
+  if (ctx.video) rows.push({ label: 'Video call', value: ctx.video.url ?? 'We will call you on WhatsApp video' })
   return {
-    subject: `Reminder: your visit with ${ctx.companyName} ${soon}`,
+    subject: `Reminder: your ${kind} with ${ctx.companyName} ${soon}`,
     ...renderEmailLayout({
       companyName: ctx.companyName,
       heading: `See you ${soon}`,
-      intro: `${hi(ctx.customerName)} this is a reminder of your visit with ${ctx.companyName}. If you need to change the time, use the link in your booking confirmation or reply to this email.`,
+      intro: `${hi(ctx.customerName)} this is a reminder of your ${kind} with ${ctx.companyName}. If you need to change the time, use the link in your booking confirmation or reply to this email.`,
       rows,
     }),
   }

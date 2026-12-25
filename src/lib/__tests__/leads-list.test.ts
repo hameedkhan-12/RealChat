@@ -9,9 +9,10 @@ describe('lead list filters', () => {
       agent: 'me',
       channel: 'WHATSAPP',
       overdue: '1',
+      abroad: '1',
       sort: 'oldest',
     })
-    expect(f).toEqual({ q: 'Bilal', stage: 'NEGOTIATION', agent: 'me', channel: 'WHATSAPP', overdue: true, sort: 'oldest' })
+    expect(f).toEqual({ q: 'Bilal', stage: 'NEGOTIATION', agent: 'me', channel: 'WHATSAPP', overdue: true, abroad: true, sort: 'oldest' })
 
     expect(parseLeadFilters({ stage: 'DROP TABLE', agent: 'someone', channel: 'SMS', overdue: 'yes', sort: 'price' })).toEqual({
       q: '',
@@ -19,6 +20,7 @@ describe('lead list filters', () => {
       agent: null,
       channel: null,
       overdue: false,
+      abroad: false,
       sort: 'activity',
     })
     expect(parseLeadFilters({ agent: '1af33843-e314-4c3e-ba0c-92ea0c912859' }).agent).toBe('1af33843-e314-4c3e-ba0c-92ea0c912859')
@@ -28,9 +30,9 @@ describe('lead list filters', () => {
 
   it('writes an address without defaults that reads back the same', () => {
     expect(leadFiltersQuery(parseLeadFilters({}))).toBe('')
-    const f = parseLeadFilters({ q: 'Bilal Ahmed', stage: 'QUALIFIED', agent: 'none', overdue: '1', sort: 'newest' })
+    const f = parseLeadFilters({ q: 'Bilal Ahmed', stage: 'QUALIFIED', agent: 'none', overdue: '1', abroad: '1', sort: 'newest' })
     const query = leadFiltersQuery(f)
-    expect(query).toBe('?q=Bilal+Ahmed&stage=QUALIFIED&agent=none&overdue=1&sort=newest')
+    expect(query).toBe('?q=Bilal+Ahmed&stage=QUALIFIED&agent=none&overdue=1&abroad=1&sort=newest')
     expect(parseLeadFilters(Object.fromEntries(new URLSearchParams(query.slice(1))))).toEqual(f)
   })
 })

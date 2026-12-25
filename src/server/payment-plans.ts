@@ -236,6 +236,8 @@ export type PublicPaymentPlan = {
   agentName: string | null
   company: { name: string; icon: string | null; timezone: string }
   project: { name: string; city: string | null; location: string | null; description: string | null } | null
+  /** The project's approvals, so a buyer abroad can check them before paying. */
+  approvals: { title: string; authority: string; reference: string | null; verifyUrl: string | null }[]
 }
 
 /** The page's data, or null for an unknown or withdrawn link (both look the same). */
@@ -255,7 +257,15 @@ export async function getPublicPaymentPlan(token: string, now: Date = new Date()
       status: true,
       visitBookedAt: true,
       domain: { select: { name: true, icon: true, timezone: true } },
-      project: { select: { name: true, city: true, location: true, description: true } },
+      project: {
+        select: {
+          name: true,
+          city: true,
+          location: true,
+          description: true,
+          approvals: { orderBy: [{ position: 'asc' }, { createdAt: 'asc' }], select: { title: true, authority: true, reference: true, verifyUrl: true } },
+        },
+      },
       createdBy: { select: { fullname: true } },
       lead: { select: { customer: { select: { name: true } }, assignedTo: { select: { fullname: true } } } },
     },
@@ -276,7 +286,8 @@ export async function getPublicPaymentPlan(token: string, now: Date = new Date()
     buyerFirstName: firstName(p.lead.customer.name),
     agentName: p.lead.assignedTo?.fullname ?? p.createdBy?.fullname ?? null,
     company: { name: p.domain.name, icon: p.domain.icon, timezone: p.domain.timezone },
-    project: p.project,
+    project: p.project && { name: p.project.name, city: p.project.city, location: p.project.location, description: p.project.description },
+    approvals: p.project?.approvals ?? [],
   }
 }
 
@@ -376,7 +387,7 @@ export async function requireBookablePlan(token: string, now: Date = new Date())
       title: true,
       lead: { select: { roomId: true, customerId: true, customer: { select: { name: true, email: true, phone: true } } } },
       domain: {
-        select: { slotMinutes: true, bufferMinutes: true, minNoticeHours: true, maxDaysAhead: true, timezone: true },
+        select: { slotMinutes: true, bufferMinutes: true, minNoticeHours: true, maxDaysAhead: true, timezone: true, videoVisitsEnabled: true },
       },
     },
   })
@@ -392,6 +403,7 @@ export async function bookVisitFromPlan(input: {
   phone: string
   email?: string | null
   visitorTimezone?: string | null
+  mode?: 'SITE' | 'VIDEO'
 }) {
   const plan = await requireBookablePlan(input.token)
   const { booking } = await bookVisit({
@@ -403,6 +415,7 @@ export async function bookVisitFromPlan(input: {
     phone: input.phone,
     email: input.email || null,
     visitorTimezone: input.visitorTimezone ?? null,
+    mode: input.mode,
   })
   await client.$transaction([
     client.paymentPlan.update({ where: { id: plan.id }, data: { visitBookedAt: new Date() } }),
@@ -411,7 +424,7 @@ export async function bookVisitFromPlan(input: {
         domainId: plan.domainId,
         leadId: plan.leadId,
         type: 'PAYMENT_PLAN_VISIT_BOOKED',
-        note: `Booked a visit from "${plan.title}"`,
+        note: `Booked a ${booking.mode === 'VIDEO' ? 'video call' : 'visit'} from "${plan.title}"`,
         metadata: { paymentPlanId: plan.id, bookingId: booking.id, startsAt: booking.startsAt.toISOString() },
       },
     }),
