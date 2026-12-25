@@ -17,13 +17,15 @@ export type SetupStep = {
  * are done.
  */
 export async function getSetupSteps(domainId: string): Promise<SetupStep[]> {
-  const domain = await client.domain.findUniqueOrThrow({ where: { id: domainId }, select: { workspaceId: true } })
+  // All in parallel: the team counts reach the workspace through the website,
+  // so nothing waits for a separate workspace lookup.
+  const inWorkspace = { domains: { some: { id: domainId } } }
   const [chats, projects, knowledge, members, invites, bot, whatsapp] = await Promise.all([
     client.chatRoom.count({ where: { domainId, channel: 'WIDGET' } }),
     client.realEstateProject.count({ where: { domainId, status: 'ACTIVE' } }),
     client.knowledgeItem.count({ where: { domainId, isActive: true } }),
-    client.workspaceMember.count({ where: { workspaceId: domain.workspaceId } }),
-    client.domainInvite.count({ where: { domain: { workspaceId: domain.workspaceId }, acceptedAt: null } }),
+    client.workspaceMember.count({ where: { workspace: inWorkspace } }),
+    client.domainInvite.count({ where: { domain: { workspace: inWorkspace }, acceptedAt: null } }),
     client.chatBot.findUnique({ where: { domainId }, select: { aiAgentEnabled: true } }),
     client.whatsAppConfig.count({ where: { domainId, isActive: true } }),
   ])

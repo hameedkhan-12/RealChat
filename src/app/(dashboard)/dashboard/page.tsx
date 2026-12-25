@@ -16,13 +16,11 @@ import { UpcomingBookings } from '@/components/dashboard/upcoming-bookings'
 import { PageContainer } from '@/components/shell/page'
 import { SetupChecklist } from '@/components/dashboard/setup-checklist'
 import { pickWebsite } from '@/lib/current-website'
-import { requireUser } from '@/lib/auth'
-import { client } from '@/lib/prisma'
+import { requireDomainAccess, requireUser } from '@/lib/auth'
 import { getSetupSteps, type SetupStep } from '@/server/onboarding'
 import { buttonVariants } from '@/components/ui/button'
 import type { ConversationStats } from '@/lib/dashboard'
 import { cn } from '@/lib/utils'
-import { currentUser } from '@clerk/nextjs/server'
 import Link from 'next/link'
 import React from 'react'
 import {
@@ -41,28 +39,28 @@ import {
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
 /** Setup steps for the current website, for its owners only. */
-async function ownerSetup(domains: { id: string; name: string }[]) {
-  const website = await pickWebsite(domains)
+async function ownerSetup() {
+  const website = await pickWebsite((await onGetAllAccountDomains())?.domains ?? [])
   if (!website) return null
-  const { user } = await requireUser()
-  const member = await client.domainMember.findUnique({
-    where: { domainId_userId: { domainId: website.id, userId: user.id } },
-    select: { role: true },
-  })
-  if (member?.role !== 'OWNER') return null
+  // The membership comes with the user lookup this request already made.
+  const { membership } = await requireDomainAccess(website.id)
+  if (membership.role !== 'OWNER') return null
   const steps: SetupStep[] = await getSetupSteps(website.id)
   return { steps, websiteName: website.name }
 }
 
 const Page = async ({ searchParams }: { searchParams: Promise<{ welcome?: string }> }) => {
-  const [user, statsRes, overviewRes, account] = await Promise.all([
-    currentUser(),
+  // Everything at once: each item waits only for what it needs. The greeting
+  // uses the name we store, not a profile fetch from Clerk on every visit.
+  const [{ user }, statsRes, overviewRes, account, setup, sp] = await Promise.all([
+    requireUser(),
     getUserConversationStats(),
     getDashboardOverview(),
     onGetAllAccountDomains(),
+    ownerSetup().catch(() => null),
+    searchParams,
   ])
   const websiteCount = account?.domains?.length ?? 0
-  const [setup, sp] = await Promise.all([ownerSetup(account?.domains ?? []).catch(() => null), searchParams])
 
   const stats: ConversationStats | null = statsRes?.ok ? (statsRes.data as ConversationStats) : null
   const overview = overviewRes.ok ? overviewRes.data : null
@@ -97,7 +95,7 @@ const Page = async ({ searchParams }: { searchParams: Promise<{ welcome?: string
           {/* Hero */}
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <Greeting name={user?.firstName} />
+              <Greeting name={user.fullname?.split(' ')[0]} />
               {websiteCount > 1 && <p className="mt-1 text-sm text-muted-foreground">Figures cover all your websites.</p>}
             </div>
             <div className="flex flex-wrap gap-2">

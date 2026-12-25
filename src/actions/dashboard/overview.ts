@@ -1,7 +1,7 @@
 'use server'
 
 import { client } from '@/lib/prisma'
-import { getSignedInClerk } from '@/lib/auth'
+import { getSignedInClerk, loadAccount } from '@/lib/auth'
 import { logger } from '@/lib/logger'
 import { buildTrends, localDayKeys, type DashboardTrends } from '@/lib/dashboard-trends'
 import { loadDashboardTrends, loadTodayAgenda, type TodayAgenda } from '@/server/dashboard-trends'
@@ -61,14 +61,11 @@ export const getDashboardOverview = async (): Promise<ActionResult<DashboardOver
   if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
 
-    const dbUser = await client.user.findUnique({ where: { clerkId: user.id }, select: { id: true } })
-    if (!dbUser) return { ok: false, error: 'User not found', status: 404 }
-
-    const memberships = await client.domainMember.findMany({
-      where: { userId: dbUser.id },
-      select: { domainId: true, domain: { select: { timezone: true } } },
-      orderBy: { createdAt: 'asc' },
-    })
+    // Shared with the rest of this page load: no extra round trips.
+    const account = await loadAccount(user.id)
+    if (!account) return { ok: false, error: 'User not found', status: 404 }
+    const dbUser = account.user
+    const memberships = [...account.memberships].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
     const domainIds = memberships.map((m) => m.domainId)
     if (domainIds.length === 0) return { ok: true, data: EMPTY_OVERVIEW }
 

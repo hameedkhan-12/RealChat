@@ -2,7 +2,7 @@
 
 import { client } from '@/lib/prisma'
 import { clerkClient } from '@clerk/nextjs/server'
-import { requireDomainAccess, getSignedInClerk } from '@/lib/auth'
+import { requireDomainAccess, getSignedInClerk, loadAccount } from '@/lib/auth'
 import { action } from '@/lib/action'
 import { logger } from '@/lib/logger'
 import { z } from 'zod'
@@ -56,28 +56,10 @@ export const onGetAllAccountDomains = async () => {
   const user = await getSignedInClerk()
   if (!user) return
   try {
-    const dbUser = await client.user.findUnique({
-      where: { clerkId: user.id },
-      select: {
-        id: true,
-        memberships: {
-          select: {
-            domain: {
-              select: {
-                name: true,
-                icon: true,
-                id: true,
-                publicKey: true,
-                timezone: true,
-                createdAt: true,
-              },
-            },
-          },
-        },
-      },
-    })
-    if (!dbUser) return { id: undefined, domains: [] }
-    const domains = dbUser.memberships
+    // Shared with the layout and auth checks of the same request.
+    const account = await loadAccount(user.id)
+    if (!account) return { id: undefined, domains: [] }
+    const domains = account.memberships
       .map((m) => ({
         name: m.domain.name,
         icon: m.domain.icon ?? '',
@@ -88,7 +70,7 @@ export const onGetAllAccountDomains = async () => {
       }))
       // Oldest first so the seeded / primary workspace is the default selection
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-    return { id: dbUser.id, domains }
+    return { id: account.user.id, domains }
   } catch (error) {
     logger.error('onGetAllAccountDomains failed', { error: String(error) })
   }
