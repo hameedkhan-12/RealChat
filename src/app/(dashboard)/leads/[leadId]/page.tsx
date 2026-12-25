@@ -7,7 +7,9 @@ import { LeadPanel } from '@/components/dashboard/conversations/lead-panel'
 import { loadConversationLeadPanel } from '@/server/conversations/lead-panel'
 import { client } from '@/lib/prisma'
 import { LeadDetailClient } from '@/components/dashboard/leads/lead-detail-client'
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
+import { onGetLeadDuplicates } from '@/actions/leads/duplicates'
+import { DuplicateBanner } from '@/components/dashboard/leads/duplicates'
 import React from 'react'
 
 type PageProps = {
@@ -27,6 +29,9 @@ export default async function LeadDetailPage({ params }: PageProps) {
   if (!detailRes?.ok) notFound()
   const detail = detailRes.data as any
   if (!detail?.customer) notFound()
+  // Merged into another buyer: everything lives there now.
+  if (detail.customer.mergedIntoCustomerId) redirect(`/leads/${detail.customer.mergedIntoCustomerId}`)
+  const duplicates = detail.lead?.id ? await onGetLeadDuplicates(detail.lead.id) : null
 
   const answers = answersRes?.ok ? (answersRes.data as any) : null
   const questions = answers?.questions ?? []
@@ -60,6 +65,14 @@ export default async function LeadDetailPage({ params }: PageProps) {
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex-1 overflow-y-auto">
+          {duplicates?.ok && (
+            <DuplicateBanner
+              key={`duplicates-${detail.lead.id}`}
+              leadId={detail.lead.id}
+              matches={duplicates.data.matches}
+              canMerge={duplicates.data.canMerge}
+            />
+          )}
           <LeadDetailClient
             key={detail.lead?.id ?? 'new-lead'}
             customer={detail.customer}

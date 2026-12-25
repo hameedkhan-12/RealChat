@@ -77,6 +77,7 @@ export const NAV_GROUPS: NavGroup[] = [
 
 const DETAIL_PAGES: { prefix: string; title: string; parent: string }[] = [
   { prefix: '/conversations/', title: 'Conversation', parent: '/conversations' },
+  { prefix: '/leads/duplicates', title: 'Duplicate buyers', parent: '/leads' },
   { prefix: '/leads/', title: 'Lead', parent: '/leads' },
   { prefix: '/reactivation/', title: 'Campaign', parent: '/reactivation' },
   { prefix: '/projects/', title: 'Units', parent: '/projects' },

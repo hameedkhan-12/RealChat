@@ -5,6 +5,7 @@ import { client } from '@/lib/prisma'
 import { getEnv } from '@/env'
 import { logger } from '@/lib/logger'
 import { decryptSecret } from '@/lib/secret-box'
+import { emailKey, phoneKey } from '@/lib/contact-keys'
 
 /**
  * Meta (Facebook) Conversions API: tells Meta which chat leads booked a site
@@ -38,23 +39,9 @@ export function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-/**
- * Digits with the country code, as Meta matches phones. Pakistani local
- * numbers (03xx...) become 923xx...; anything else keeps its digits.
- */
-export function normalizePhoneForMeta(raw: string | null | undefined): string | null {
-  if (!raw) return null
-  let digits = raw.replace(/\D/g, '')
-  if (digits.startsWith('00')) digits = digits.slice(2)
-  if (digits.length === 11 && digits.startsWith('03')) digits = `92${digits.slice(1)}`
-  if (digits.length === 10 && digits.startsWith('3')) digits = `92${digits}`
-  return digits.length >= 8 && digits.length <= 15 ? digits : null
-}
-
-export function normalizeEmailForMeta(raw: string | null | undefined): string | null {
-  const email = raw?.trim().toLowerCase()
-  return email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null
-}
+/** Meta matches phones as digits with the country code; emails trimmed and lowercased. */
+export const normalizePhoneForMeta = phoneKey
+export const normalizeEmailForMeta = emailKey
 
 /** The click id in Meta's `fbc` format: fb.1.<first seen, ms>.<fbclid>. */
 export function fbcFrom(fbclid: string | null | undefined, seenAt: Date): string | null {
@@ -354,7 +341,7 @@ export async function getAdResults(domainId: string): Promise<AdResultRow[]> {
         COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM "LeadConversionEvent" e WHERE e."leadId" = l."id" AND e."eventType" = 'LEAD_CONVERTED'))::int AS "sales"
       FROM "Lead" l
       JOIN "LeadAttribution" a ON a."leadId" = l."id"
-      WHERE l."domainId" = ${domainId}::uuid AND a."lastCampaign" IS NOT NULL AND a."lastCampaign" <> ''
+      WHERE l."domainId" = ${domainId}::uuid AND l."mergedIntoLeadId" IS NULL AND a."lastCampaign" IS NOT NULL AND a."lastCampaign" <> ''
       GROUP BY a."lastCampaign"
     `,
     client.campaignSpend.findMany({ where: { domainId }, select: { campaign: true, amount: true } }),

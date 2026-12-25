@@ -54,6 +54,7 @@ export function FollowUpSettings({ domainId, canEdit }: Props) {
       visitWhatsAppEnabled: data.visitWhatsAppEnabled,
       dailyDigestEnabled: data.dailyDigestEnabled,
       weeklyReportEnabled: data.weeklyReportEnabled,
+      repeatBuyerSameAgent: data.repeatBuyerSameAgent,
     })
     setSaving(false)
     setMessage(
@@ -63,13 +64,13 @@ export function FollowUpSettings({ domainId, canEdit }: Props) {
     )
   }
 
-  const toggle = (key: 'followUpsEnabled' | 'visitWhatsAppEnabled' | 'dailyDigestEnabled' | 'weeklyReportEnabled', label: string, help: string) => (
+  const toggle = (key: 'followUpsEnabled' | 'visitWhatsAppEnabled' | 'dailyDigestEnabled' | 'weeklyReportEnabled' | 'repeatBuyerSameAgent', label: string, help: string) => (
     <div className="flex items-start justify-between gap-4">
       <div>
         <Label htmlFor={`fu-${key}`}>{label}</Label>
         <p className="text-xs text-muted-foreground">{help}</p>
       </div>
-      <Switch id={`fu-${key}`} checked={data[key]} disabled={!canEdit} onCheckedChange={(v) => setData({ ...data, [key]: v })} />
+      <Switch id={`fu-${key}`} checked={data[key] ?? true} disabled={!canEdit} onCheckedChange={(v) => setData({ ...data, [key]: v })} />
     </div>
   )
 
@@ -109,6 +110,11 @@ export function FollowUpSettings({ domainId, canEdit }: Props) {
         'weeklyReportEnabled',
         'Weekly sales report',
         'Monday at 9 am: last week’s leads, visits and deals compared with the week before, the AI assistant’s work, and each person’s results.'
+      )}
+      {toggle(
+        'repeatBuyerSameAgent',
+        'Repeat buyers go to their agent',
+        'When someone who is already a lead comes back (same phone or email, on the website or WhatsApp), the new lead goes to the agent who already has them, and that agent gets an email.'
       )}
       {(data.dailyDigestEnabled || data.weeklyReportEnabled) && !data.hasNotificationEmails && (
         <p className="text-xs text-destructive">Add a team email under Notifications to receive the summary.</p>

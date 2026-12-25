@@ -202,6 +202,7 @@ export const onGetLeadDetail = async (customerId: string): Promise<ActionResult<
         phone: true,
         consentAt: true,
         createdAt: true,
+        mergedIntoCustomerId: true,
         chatRooms: {
           orderBy: { createdAt: 'desc' },
           select: {
@@ -224,14 +225,16 @@ export const onGetLeadDetail = async (customerId: string): Promise<ActionResult<
                 updatedAt: true,
               },
             },
-            lead: { select: { id: true, status: true, assignedToUserId: true } },
+            lead: { select: { id: true, status: true, assignedToUserId: true, mergedIntoLeadId: true } },
           },
         },
       },
     })
     if (!customer) throw new HttpError(404, 'CUSTOMER_NOT_FOUND')
 
+    // The open lead first; a lead merged in as a duplicate is only history.
     const selectedRoom =
+      customer.chatRooms.find((r) => r.lead && !r.lead.mergedIntoLeadId) ??
       customer.chatRooms.find((r) => r.lead) ??
       customer.chatRooms.find((r) => r.project || r.qualification) ??
       customer.chatRooms[0] ??

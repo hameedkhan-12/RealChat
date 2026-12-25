@@ -32,8 +32,7 @@ import {
   UserPlus,
   UserRound,
   X,
-  type LucideIcon,
-} from 'lucide-react'
+  type LucideIcon, Copy, Merge } from 'lucide-react'
 import { LEAD_STAGE_LABELS, allowedLeadTransitions } from '@/lib/lead-stages'
 import { STAGE_CHIP, STAGE_SHORT } from '@/lib/leads-list'
 import { dueText, shortDate } from '@/lib/chat-time'
@@ -124,6 +123,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   PAYMENT_PLAN_REVOKED: 'Payment plan withdrawn',
   UNIT_HELD: 'Unit put on hold',
   UNIT_SOLD: 'Unit sold',
+  DUPLICATE_FOUND: 'Came back as a repeat buyer',
+  LEAD_MERGED: 'Merged with a duplicate lead',
 }
 
 const ACTIVITY_ICONS: Record<string, LucideIcon> = {
@@ -140,6 +141,8 @@ const ACTIVITY_ICONS: Record<string, LucideIcon> = {
   PAYMENT_PLAN_REVOKED: X,
   UNIT_HELD: Home,
   UNIT_SOLD: BadgeCheck,
+  DUPLICATE_FOUND: Copy,
+  LEAD_MERGED: Merge,
 }
 
 const stageName = (s: unknown) => (typeof s === 'string' ? (LEAD_STAGE_LABELS[s as keyof typeof LEAD_STAGE_LABELS] ?? s) : '')

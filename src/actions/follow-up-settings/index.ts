@@ -20,6 +20,7 @@ const FollowUpSettingsSchema = z.object({
   visitWhatsAppEnabled: z.boolean(),
   dailyDigestEnabled: z.boolean(),
   weeklyReportEnabled: z.boolean().optional(),
+  repeatBuyerSameAgent: z.boolean().optional(),
 })
 export type FollowUpSettingsInput = z.infer<typeof FollowUpSettingsSchema>
 
@@ -59,7 +60,7 @@ export const onGetFollowUpSettings = async (domainId: string) =>
     const [bot, domain, configs, templates, active] = await Promise.all([
       client.chatBot.findUnique({
         where: { domainId: id },
-        select: { followUpsEnabled: true, followUpDelaysHours: true, visitWhatsAppEnabled: true, dailyDigestEnabled: true, weeklyReportEnabled: true },
+        select: { followUpsEnabled: true, followUpDelaysHours: true, visitWhatsAppEnabled: true, dailyDigestEnabled: true, weeklyReportEnabled: true, repeatBuyerSameAgent: true },
       }),
       client.domain.findUniqueOrThrow({ where: { id }, select: { notificationEmails: true } }),
       client.whatsAppConfig.count({ where: { domainId: id, isActive: true } }),
@@ -79,6 +80,7 @@ export const onGetFollowUpSettings = async (domainId: string) =>
       visitWhatsAppEnabled: bot?.visitWhatsAppEnabled ?? true,
       dailyDigestEnabled: bot?.dailyDigestEnabled ?? true,
       weeklyReportEnabled: bot?.weeklyReportEnabled ?? true,
+      repeatBuyerSameAgent: bot?.repeatBuyerSameAgent ?? true,
       whatsappConnected: configs > 0,
       hasNotificationEmails: domain.notificationEmails.length > 0,
       templates: CUSTOMER_TEMPLATES.map((t) => ({ ...t, status: statusOf(t.name) })),
@@ -99,6 +101,7 @@ export const onUpdateFollowUpSettings = async (domainId: string, input: FollowUp
       visitWhatsAppEnabled: data.visitWhatsAppEnabled,
       dailyDigestEnabled: data.dailyDigestEnabled,
       ...(data.weeklyReportEnabled === undefined ? {} : { weeklyReportEnabled: data.weeklyReportEnabled }),
+      ...(data.repeatBuyerSameAgent === undefined ? {} : { repeatBuyerSameAgent: data.repeatBuyerSameAgent }),
     }
     await client.chatBot.upsert({ where: { domainId: id }, create: { domainId: id, ...values }, update: values })
     return { saved: true }

@@ -20,7 +20,7 @@ vi.mock('@/lib/prisma', () => ({
     customer: { update: vi.fn() },
     chatBot: { findUnique: vi.fn() },
     knowledgeItem: { findMany: vi.fn() },
-    lead: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    lead: { findUnique: vi.fn(), findMany: vi.fn().mockResolvedValue([]), create: vi.fn(), update: vi.fn() },
     leadStageHistory: { create: vi.fn() },
     leadActivity: { create: vi.fn() },
     leadAttribution: { findUnique: vi.fn(async () => null), createMany: vi.fn(async () => ({ count: 0 })) },
