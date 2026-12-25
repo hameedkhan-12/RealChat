@@ -15,6 +15,7 @@ import { Loader } from '@/components/loader'
 import { CommunicationSettings } from './communication-settings'
 import { VisitorOptionsSettings } from './visitor-options'
 import { CrmWebhooks } from './crm-webhooks'
+import { MetaConversions } from './meta-conversions'
 import { AiAgentSettings } from './ai-agent'
 import { FollowUpSettings } from './follow-ups'
 
@@ -159,6 +160,8 @@ const SettingsForm = ({ id, name, chatBot, role = 'AGENT', notifications, whatsa
           {owner && (
             <Section value="integrations" tab={tab}>
               <CrmWebhooks domainId={id} />
+              <div className="my-8 border-t" />
+              <MetaConversions domainId={id} />
             </Section>
           )}
         </div>

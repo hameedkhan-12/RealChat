@@ -13,6 +13,7 @@ import { runVisitMessages, type VisitRunResult } from '@/server/follow-ups/visit
 import { queueDailyDigests } from '@/server/follow-ups/digest'
 import { queueWeeklyReports } from '@/server/reports/weekly'
 import { runReactivation, type ReactivationRunResult } from '@/server/reactivation'
+import { runMetaConversions, type MetaSendResult } from '@/server/meta-conversions'
 
 async function runCommunications(req: Request) {
   requireCronAuth(req)
@@ -48,8 +49,9 @@ async function communications() {
   const email = await step('email delivery worker', () => processPendingDeliveries({ channel: 'EMAIL', now }), empty)
   const whatsapp = await step('whatsapp delivery worker', () => processPendingDeliveries({ channel: 'WHATSAPP', now }), empty)
   const webhooks = await step<WebhookProcessResult>('webhook delivery worker', () => processWebhookDeliveries({ now }), empty)
+  const meta = await step<MetaSendResult | null>('meta conversions', () => runMetaConversions({ now }), null)
 
-  return { ok: failedSteps.length === 0, failedSteps, remindersQueued, nurture, visits, reactivation, digests, weeklyReports, email, whatsapp, webhooks }
+  return { ok: failedSteps.length === 0, failedSteps, remindersQueued, nurture, visits, reactivation, digests, weeklyReports, email, whatsapp, webhooks, meta }
 }
 
 // Vercel Cron issues GET; POST is kept for manual/automation callers.
