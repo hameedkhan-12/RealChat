@@ -35,6 +35,28 @@ export async function getSignedInClerk(): Promise<{ id: string } | null> {
 }
 
 /**
+ * The signed-in user's row with their website memberships, in one query (one
+ * database round trip with relationJoins). Shared by everything a page render
+ * or action needs about "who is this and which websites can they see", so a
+ * page no longer looks the user up three times.
+ */
+export const loadAccount = cache(async (clerkId: string) => {
+  const row = await client.user.findUnique({
+    where: { clerkId },
+    include: {
+      memberships: {
+        include: {
+          domain: { select: { id: true, name: true, icon: true, publicKey: true, timezone: true, createdAt: true } },
+        },
+      },
+    },
+  })
+  if (!row) return null
+  const { memberships, ...user } = row
+  return { user, memberships: memberships ?? [] }
+})
+
+/**
  * Returns the signed-in user. Creates the local User row on first sight and
  * backfills a missing email; only those two cases fetch the Clerk profile.
  * Deduplicated per request, so a page and the actions it calls share it.
@@ -44,7 +66,7 @@ const emailBackfillTried = new Set<string>()
 export const requireUser = cache(async () => {
   const clerkId = await getClerkUserId()
   if (!clerkId) throw new AuthError('UNAUTHORIZED')
-  let user = await client.user.findUnique({ where: { clerkId } })
+  let user = (await loadAccount(clerkId))?.user ?? null
   if (!user) {
     const clerk = await currentUser()
     if (!clerk || clerk.id !== clerkId) throw new AuthError('UNAUTHORIZED')
@@ -84,10 +106,15 @@ export async function requireUserWithEmail() {
 }
 
 export async function requireDomainAccess(domainId: string, minRole: MinRole = 'AGENT') {
-  const { user } = await requireUser()
-  const membership = await client.domainMember.findUnique({
-    where: { domainId_userId: { domainId, userId: user.id } },
-  })
+  const { clerkId, user } = await requireUser()
+  // Usually already loaded with the user. Not there: look it up, in case it
+  // was created earlier in this same request.
+  const loaded = (await loadAccount(clerkId))?.memberships.find((m) => m.domainId === domainId)
+  const membership = loaded
+    ? (({ domain: _domain, ...row }) => row)(loaded)
+    : await client.domainMember.findUnique({
+        where: { domainId_userId: { domainId, userId: user.id } },
+      })
   if (!membership || roleRank[membership.role] < roleRank[minRole]) throw new AuthError('FORBIDDEN')
   return { user, membership }
 }

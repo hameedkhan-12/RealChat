@@ -1,7 +1,7 @@
 'use server'
 
 import { client } from '@/lib/prisma'
-import { requireDomainAccess, getSignedInClerk } from '@/lib/auth'
+import { requireDomainAccess, getSignedInClerk, loadAccount } from '@/lib/auth'
 import { logger } from '@/lib/logger'
 
 export type ActionResult<T = unknown> =
@@ -65,17 +65,11 @@ export const getUserConversationStats = async (): Promise<ActionResult> => {
   if (!user) return { ok: false, error: 'UNAUTHORIZED', status: 401 }
   try {
 
-    const dbUser = await client.user.findUnique({
-      where: { clerkId: user.id },
-      select: { id: true },
-    })
-    if (!dbUser) return { ok: false, error: 'User not found', status: 404 }
-
-    const memberships = await client.domainMember.findMany({
-      where: { userId: dbUser.id },
-      select: { domainId: true },
-    })
-    const domainIds = memberships.map((m) => m.domainId)
+    // Shared with the rest of this page load: no extra round trips.
+    const account = await loadAccount(user.id)
+    if (!account) return { ok: false, error: 'User not found', status: 404 }
+    const dbUser = account.user
+    const domainIds = account.memberships.map((m) => m.domainId)
 
     if (domainIds.length === 0) {
       return { ok: true, data: { total: 0, live: 0, waitingAgent: 0, closed: 0, assignedToMe: 0 } }
