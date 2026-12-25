@@ -24,6 +24,8 @@ export default async function ManagePage({
       startsAt: true,
       endsAt: true,
       visitorTimezone: true,
+      mode: true,
+      meetingUrl: true,
       cancelledAt: true,
       manageTokenHash: true,
       domain: { select: { name: true, timezone: true } },
@@ -69,6 +71,12 @@ export default async function ManagePage({
         <p>
           <strong>Date:</strong> {startLabel} - {endLabel} {tz ? '(' + tz + ')' : ''}
         </p>
+        {booking.mode === 'VIDEO' && (
+          <p>
+            <strong>Video call:</strong>{' '}
+            {booking.meetingUrl ? <a href={booking.meetingUrl}>{booking.meetingUrl}</a> : 'We will call you on WhatsApp video.'}
+          </p>
+        )}
         <p>
           <strong>Status:</strong> {booking.status}
         </p>

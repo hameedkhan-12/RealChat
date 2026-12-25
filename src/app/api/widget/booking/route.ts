@@ -36,6 +36,7 @@ export const POST = handle(async (req: Request): Promise<NextResponse> => {
     name,
     phone,
     visitorTimezone: input.visitorTimezone ?? null,
+    mode: input.mode,
   })
 
   return NextResponse.json(

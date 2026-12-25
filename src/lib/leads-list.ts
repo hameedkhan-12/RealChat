@@ -13,6 +13,8 @@ export type LeadFilters = {
   agent: string | null
   channel: 'WIDGET' | 'WHATSAPP' | null
   overdue: boolean
+  /** Buyers with a foreign phone number (overseas Pakistanis). */
+  abroad: boolean
   sort: LeadSort
 }
 
@@ -38,6 +40,7 @@ export function parseLeadFilters(sp: Record<string, string | string[] | undefine
     agent: agent === 'me' || agent === 'none' || UUID.test(agent) ? agent : null,
     channel: channel === 'WIDGET' || channel === 'WHATSAPP' ? channel : null,
     overdue: one('overdue') === '1',
+    abroad: one('abroad') === '1',
     sort: sort in LEAD_SORTS ? sort : 'activity',
   }
 }
@@ -50,6 +53,7 @@ export function leadFiltersQuery(f: LeadFilters): string {
   if (f.agent) sp.set('agent', f.agent)
   if (f.channel) sp.set('channel', f.channel)
   if (f.overdue) sp.set('overdue', '1')
+  if (f.abroad) sp.set('abroad', '1')
   if (f.sort !== 'activity') sp.set('sort', f.sort)
   const s = sp.toString()
   return s ? `?${s}` : ''
@@ -66,6 +70,8 @@ export type LeadListRow = {
   roomId: string
   project: string | null
   agent: string | null
+  /** Country of a buyer abroad, from their phone number. */
+  country: string | null
   nextFollowUp: { title: string; dueAt: string } | null
   lastActivityAt: string
   createdAt: string

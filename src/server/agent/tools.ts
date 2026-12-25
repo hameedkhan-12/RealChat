@@ -12,6 +12,7 @@ import { escalateToHuman } from '@/server/handoff'
 import { findAvailableUnits, unitSummaryByProject } from '@/server/units'
 import { parseAmount } from '@/lib/units'
 import { formatMoney, pkrInWords } from '@/lib/payment-plans'
+import { approvalsByProject, publicPageUrl } from '@/server/project-approvals'
 
 /**
  * Tools the AI sales agent can call. They are provider-neutral: each carries a
@@ -124,7 +125,9 @@ const listProjects = defineTool({
   name: 'list_projects',
   description:
     'List the projects the company is currently selling, with type, city, location and starting price. ' +
-    'Use it to match the visitor to a project; never invent projects that are not listed.',
+    'Use it to match the visitor to a project; never invent projects that are not listed. ' +
+    'For questions about approvals, NOCs or legal status, answer only from a project\'s approvals (none listed: say the team will share the documents) ' +
+    'and share its projectPage link, where the buyer can check each approval themselves.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -153,18 +156,26 @@ const listProjects = defineTool({
         priceFrom: true,
         currency: true,
         description: true,
+        shareToken: true,
       },
       orderBy: { name: 'asc' },
       take: 30,
     })
-    const units = await unitSummaryByProject(ctx.domainId, ctx.now)
+    const [units, approvals] = await Promise.all([
+      unitSummaryByProject(ctx.domainId, ctx.now),
+      approvalsByProject(ctx.domainId, projects.map((p) => p.id)),
+    ])
     return {
       result: {
-        projects: projects.map(({ id, ...p }) => {
+        projects: projects.map(({ id, shareToken, ...p }) => {
           const u = units.get(id)
+          const page = publicPageUrl(shareToken)
           return {
             ...p,
             description: clip(p.description, 300),
+            // The only source for "is it approved?": never claim an approval that is not listed.
+            approvals: approvals.get(id) ?? [],
+            ...(page ? { projectPage: page } : {}),
             // Only for projects with a unit list: then find_units is the source of truth.
             ...(u
               ? {
@@ -343,7 +354,7 @@ const saveLeadDetails = defineTool({
 const findVisitSlots = defineTool({
   name: 'find_visit_slots',
   description:
-    'Find open times for an office or site visit. Offer the visitor two or three of the returned times; ' +
+    'Find open times for an office or site visit, or a video call. Times are in the office timezone: for a buyer abroad, say the office time and offer a video call when videoCallsOffered. Offer the visitor two or three of the returned times; ' +
     'never offer a time that this tool did not return.',
   inputSchema: {
     type: 'object',
@@ -364,7 +375,7 @@ const findVisitSlots = defineTool({
   async run(ctx, input) {
     const domain = await client.domain.findUniqueOrThrow({
       where: { id: ctx.domainId },
-      select: { slotMinutes: true, bufferMinutes: true, minNoticeHours: true, maxDaysAhead: true, timezone: true },
+      select: { slotMinutes: true, bufferMinutes: true, minNoticeHours: true, maxDaysAhead: true, timezone: true, videoVisitsEnabled: true },
     })
     // A day boundary a little before the requested date in UTC: slot
     // generation already drops past times and those under minimum notice.
@@ -376,6 +387,8 @@ const findVisitSlots = defineTool({
     return {
       result: {
         timezone: domain.timezone,
+        // The same times work for a video call; offer it to buyers who live abroad.
+        videoCallsOffered: domain.videoVisitsEnabled,
         slots: open.map((s) => ({
           startsAt: s.start.toISOString(),
           date: s.dateLocal,
@@ -400,6 +413,11 @@ const bookVisitTool = defineTool({
       name: { type: 'string' },
       email: { type: 'string' },
       phone: { type: 'string' },
+      mode: {
+        type: 'string',
+        enum: ['site', 'video'],
+        description: 'video for a live video walkthrough (only when find_visit_slots says videoCallsOffered); site otherwise.',
+      },
     },
     required: ['startsAt', 'name', 'email'],
     additionalProperties: false,
@@ -410,6 +428,7 @@ const bookVisitTool = defineTool({
       name: NameSchema,
       email: EmailSchema,
       phone: PhoneSchema.optional(),
+      mode: z.enum(['site', 'video']).optional(),
     })
     .strict(),
   mutates: true,
@@ -423,12 +442,22 @@ const bookVisitTool = defineTool({
         name: input.name,
         email: input.email,
         phone: input.phone ?? null,
+        mode: input.mode === 'video' ? 'VIDEO' : 'SITE',
       })
       return {
-        result: { booked: true, startsAt: booking.startsAt.toISOString(), timezone, confirmationEmailTo: input.email },
+        result: {
+          booked: true,
+          startsAt: booking.startsAt.toISOString(),
+          timezone,
+          confirmationEmailTo: input.email,
+          ...(booking.mode === 'VIDEO' ? { videoCall: booking.meetingUrl ?? 'The team will call on WhatsApp video.' } : {}),
+        },
         effect: 'booked',
       }
     } catch (error) {
+      if (error instanceof HttpError && error.code === 'VIDEO_VISITS_OFF') {
+        return { result: { booked: false, reason: 'Video calls are not offered. Book a site visit instead.' } }
+      }
       if (error instanceof HttpError && error.code === 'SLOT_UNAVAILABLE') {
         return { result: { booked: false, reason: 'That time was just taken or is not open. Call find_visit_slots again.' } }
       }

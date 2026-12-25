@@ -388,6 +388,8 @@ export async function createBookingAtomic(input: {
   name: string
   phone?: string | null
   visitorTimezone?: string | null
+  /** A video call instead of a site visit; the website must allow them. */
+  mode?: 'SITE' | 'VIDEO'
   manageTokenHash: string
 }) {
   return client.$transaction(async (tx) => {
@@ -401,9 +403,13 @@ export async function createBookingAtomic(input: {
         timezone: true,
         notificationEmails: true,
         name: true,
+        videoVisitsEnabled: true,
+        videoMeetingUrl: true,
       },
     })
     if (!domainConfig) throw new HttpError(404, 'DOMAIN_NOT_FOUND')
+    const video = input.mode === 'VIDEO'
+    if (video && !domainConfig.videoVisitsEnabled) throw new HttpError(400, 'VIDEO_VISITS_OFF')
 
     const endsAt = new Date(
       input.startsAt.getTime() + domainConfig.slotMinutes * 60 * 1000
@@ -449,6 +455,8 @@ export async function createBookingAtomic(input: {
         name: input.name,
         phone: input.phone ?? customer.phone ?? null,
         visitorTimezone: input.visitorTimezone ?? null,
+        mode: video ? 'VIDEO' : 'SITE',
+        meetingUrl: video ? domainConfig.videoMeetingUrl : null,
         startsAt: input.startsAt,
         endsAt,
         status: 'CONFIRMED',

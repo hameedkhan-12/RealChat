@@ -17,6 +17,10 @@ export type BookingSettings = {
   minNoticeHours: number
   maxDaysAhead: number
   timezone: string
+  /** Buyers may pick a video call instead of a site visit. */
+  videoVisitsEnabled: boolean
+  /** Fixed meeting link; empty means a WhatsApp video call. */
+  videoMeetingUrl: string | null
 }
 
 /** What the availability screen loads: everything it needs in one round trip. */

@@ -21,6 +21,8 @@ export type SlotPickerSlot = {
   startLocal: string
   endLocal: string
   dateLocal: string
+  /** The office's clock, when the slot is shown on the visitor's own. */
+  officeLocal?: string
 }
 
 type Props = {
@@ -221,6 +223,7 @@ export function SlotPickerDrawer({
         </ScrollArea>
 
         <div className="border-t border-border px-4 py-2 text-center text-xs text-muted-foreground">
+          {slots.some((s) => s.officeLocal) ? 'Times are on your clock · ' : ''}
           {formatTimezoneFooter(timezone, slotMinutes)}
         </div>
       </DrawerContent>

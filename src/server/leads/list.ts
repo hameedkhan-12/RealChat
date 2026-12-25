@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client'
 import { client } from '@/lib/prisma'
 import { LEAD_STAGES } from '@/lib/lead-stages'
 import { LEADS_PAGE, PIPELINE_PER_STAGE, type LeadFilters, type LeadListPage, type LeadListRow } from '@/lib/leads-list'
+import { buyerCountry, OVERSEAS_PREFIXES } from '@/lib/overseas'
 
 /** The filters as a Prisma where, without the stage. */
 export function leadWhere(domainId: string, userId: string, f: LeadFilters, now: Date): Prisma.LeadWhereInput {
@@ -14,15 +15,18 @@ export function leadWhere(domainId: string, userId: string, f: LeadFilters, now:
   else if (f.agent) where.assignedToUserId = f.agent
   if (f.channel) where.room = { channel: f.channel }
   if (f.overdue) where.followUps = { some: { status: 'PENDING', dueAt: { lt: now } } }
+  const customer: Prisma.CustomerWhereInput[] = []
   if (f.q) {
-    where.customer = {
+    customer.push({
       OR: [
         { name: { contains: f.q, mode: 'insensitive' } },
         { email: { contains: f.q, mode: 'insensitive' } },
         { phone: { contains: f.q.replace(/[\s-]/g, '') } },
       ],
-    }
+    })
   }
+  if (f.abroad) customer.push({ OR: OVERSEAS_PREFIXES.map((p) => ({ phoneKey: { startsWith: p } })) })
+  if (customer.length) where.customer = customer.length === 1 ? customer[0] : { AND: customer }
   return where
 }
 
@@ -38,7 +42,7 @@ export const LEAD_ROW_SELECT = {
   id: true,
   status: true,
   createdAt: true,
-  customer: { select: { id: true, name: true, email: true, phone: true } },
+  customer: { select: { id: true, name: true, email: true, phone: true, phoneKey: true } },
   room: { select: { id: true, channel: true, lastActivityAt: true } },
   project: { select: { name: true } },
   assignedTo: { select: { fullname: true } },
@@ -57,6 +61,7 @@ export function toLeadRow(l: Prisma.LeadGetPayload<{ select: typeof LEAD_ROW_SEL
     roomId: l.room.id,
     project: l.project?.name ?? null,
     agent: l.assignedTo?.fullname ?? null,
+    country: buyerCountry(l.customer.phoneKey)?.name ?? null,
     nextFollowUp: l.followUps[0] ? { title: l.followUps[0].title, dueAt: l.followUps[0].dueAt.toISOString() } : null,
     lastActivityAt: l.room.lastActivityAt.toISOString(),
     createdAt: l.createdAt.toISOString(),

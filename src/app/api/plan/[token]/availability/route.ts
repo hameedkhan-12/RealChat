@@ -18,7 +18,7 @@ export const GET = handle(async (req: Request, ctx: Ctx) => {
   const to = new Date(from.getTime() + Math.min(DAYS, plan.domain.maxDaysAhead) * 86_400_000)
   const slots = await generateAvailableSlots(plan.domainId, plan.domain, from, to)
   return NextResponse.json(
-    { ok: true, timezone: plan.domain.timezone, slots: slots.filter((s) => s.available).map((s) => ({ startsAt: s.start.toISOString(), date: s.dateLocal, time: s.startLocal })) },
+    { ok: true, timezone: plan.domain.timezone, videoVisits: plan.domain.videoVisitsEnabled, slots: slots.filter((s) => s.available).map((s) => ({ startsAt: s.start.toISOString(), date: s.dateLocal, time: s.startLocal })) },
     { headers: { 'Cache-Control': 'no-store' } }
   )
 })

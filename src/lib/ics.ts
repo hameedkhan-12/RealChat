@@ -13,6 +13,7 @@ export function generateICS({
   startsAt,
   endsAt,
   manageUrl,
+  location,
 }: {
   bookingId: string
   domainName: string
@@ -21,6 +22,8 @@ export function generateICS({
   startsAt: Date
   endsAt: Date
   manageUrl: string
+  /** Where it happens: the video call link for a video visit. */
+  location?: string | null
 }): string {
   const startStr = formatICSTime(startsAt)
   const endStr = formatICSTime(endsAt)
@@ -44,6 +47,7 @@ export function generateICS({
     `SUMMARY:${icsEscape(summary)}`,
     `DESCRIPTION:${icsEscape(description)}`,
     `URL:${manageUrl}`,
+    ...(location ? [`LOCATION:${icsEscape(location)}`] : []),
     'BEGIN:VALARM',
     'TRIGGER:-PT15M',
     'ACTION:DISPLAY',

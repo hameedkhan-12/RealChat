@@ -111,6 +111,11 @@ enum SenderType {
   AGENT
 }
 
+enum VisitMode {
+  SITE
+  VIDEO
+}
+
 enum BookingStatus {
   CONFIRMED
   CANCELLED
@@ -419,6 +424,10 @@ model Domain {
   // CHANGED: false until an owner saves a schedule. While false, the engine falls
   // back to default business hours; once true, an empty rule set means "closed".
   availabilityConfigured  Boolean  @default(false)
+  /// Buyers may book a video call instead of a site visit (overseas buyers).
+  videoVisitsEnabled      Boolean  @default(false)
+  /// Fixed meeting room (Google Meet, Zoom...). Empty: the team calls the buyer on WhatsApp video.
+  videoMeetingUrl         String?
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
@@ -460,6 +469,7 @@ model Domain {
   metaDeliveries          MetaConversionDelivery[]
   campaignSpends          CampaignSpend[]
   unitMatches             UnitMatch[]
+  projectApprovals        ProjectApproval[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -722,6 +732,9 @@ model Booking {
   phone             String? // NEW
   notes             String?
   visitorTimezone   String? // NEW (IANA name, for emails)
+  mode              VisitMode     @default(SITE)
+  /// Copied from the website's meeting room when a video call is booked.
+  meetingUrl        String?
   cancelledAt       DateTime? // NEW
   reminder24hSentAt DateTime? // NEW
   reminder1hSentAt  DateTime? // NEW
@@ -832,6 +845,8 @@ model RealEstateProject {
   // Alternate names (including Urdu and Roman Urdu) used only to resolve a
   // visitor's project selection inside this domain.
   aliases     String[]                @default([])
+  /// Public fact page /p/<token>, for buyers abroad. Null: no page.
+  shareToken  String?                 @unique
   createdAt   DateTime                @default(now())
   updatedAt   DateTime                @updatedAt
 
@@ -842,6 +857,7 @@ model RealEstateProject {
   conversionEvents LeadConversionEvent[]
   paymentPlans     PaymentPlan[]
   units            PropertyUnit[]
+  approvals        ProjectApproval[]
 
   @@unique([domainId, slug])
   @@index([domainId])
@@ -1645,4 +1661,31 @@ model UnitMatch {
   @@unique([unitId, leadId])
   @@index([domainId, status, createdAt])
   @@index([leadId])
+}
+
+/// A government approval or legal document for a project (NOC, layout plan,
+/// title), shown to buyers with a way to check it themselves.
+model ProjectApproval {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId    String    @db.Uuid
+  projectId   String    @db.Uuid
+  /// What it is, e.g. "NOC", "Layout plan approval".
+  title       String
+  /// Who issued it, e.g. "LDA", "RDA", "CDA".
+  authority   String
+  reference   String?
+  issuedOn    DateTime? @db.Date
+  /// A copy of the document (PDF or image link).
+  documentUrl String?
+  /// The authority's own page where a buyer can check it.
+  verifyUrl   String?
+  position    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  domain  Domain            @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  project RealEstateProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, position])
+  @@index([domainId])
 }

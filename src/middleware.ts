@@ -10,6 +10,8 @@ const isPublicRoute = createRouteMatcher([
   '/api/webhooks(.*)', '/api/health(.*)',
   // A buyer's payment-plan page: the unguessable link is the key.
   '/plan/(.*)', '/api/plan/(.*)',
+  // A project's public page for buyers abroad (approvals, free units).
+  '/p/(.*)',
 ])
 
 const KEY_RE = PUBLIC_KEY_RE

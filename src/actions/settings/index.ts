@@ -386,6 +386,8 @@ async function loadAvailabilityPayload(domainId: string, canEdit: boolean): Prom
       maxDaysAhead: true,
       timezone: true,
       availabilityConfigured: true,
+      videoVisitsEnabled: true,
+      videoMeetingUrl: true,
     },
   })
   if (!domain) throw new HttpError(404, 'NOT_FOUND')
@@ -411,6 +413,8 @@ async function loadAvailabilityPayload(domainId: string, canEdit: boolean): Prom
       minNoticeHours: domain.minNoticeHours,
       maxDaysAhead: domain.maxDaysAhead,
       timezone: domain.timezone,
+      videoVisitsEnabled: domain.videoVisitsEnabled,
+      videoMeetingUrl: domain.videoMeetingUrl,
     },
     configured: domain.availabilityConfigured,
     canEdit,

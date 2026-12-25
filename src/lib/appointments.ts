@@ -17,6 +17,11 @@ export type AppointmentRow = {
   /** The buyer's lead page is keyed by customer. */
   customerId: string | null
   lead: { status: string; roomId: string } | null
+  /** A video call instead of a site visit; `meetingUrl` null means WhatsApp video. */
+  video: boolean
+  meetingUrl: string | null
+  /** The buyer's own zone when they booked from another one. */
+  visitorTimezone: string | null
 }
 
 export const BOOKING_STATUS: Record<BookingStatus, { label: string; className: string }> = {

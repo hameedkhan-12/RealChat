@@ -45,6 +45,7 @@ import {
 import { PaymentPlans } from '@/components/dashboard/leads/payment-plans'
 import { LostReasonDialog } from '@/components/dashboard/leads/lost-reason-dialog'
 import type { PaymentPlanSummary } from '@/server/payment-plans'
+import { BuyerAbroad } from './buyer-abroad'
 
 type FollowUp = {
   id: string
@@ -355,6 +356,7 @@ export function LeadDetailClient({
               <span className={cn('rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset', STAGE_CHIP[status as LeadStatus])}>
                 {STAGE_SHORT[status as LeadStatus] ?? status}
               </span>
+              <BuyerAbroad phone={customer.phone} />
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
               {[customer.phone, customer.email].filter(Boolean).join(' · ') || 'No phone or email yet'}

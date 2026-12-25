@@ -12,6 +12,7 @@ const Body = z.object({
   phone: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, 'Enter a valid phone number'),
   email: z.string().trim().email().max(200).optional().or(z.literal('')),
   visitorTimezone: z.string().max(64).optional(),
+  mode: z.enum(['SITE', 'VIDEO']).optional(),
 })
 
 /** The buyer books a site visit from their payment-plan page. */
@@ -28,6 +29,7 @@ export const POST = handle(async (req: Request, ctx: Ctx) => {
     phone: input.phone,
     email: input.email || null,
     visitorTimezone: input.visitorTimezone ?? null,
+    mode: input.mode,
   })
   return NextResponse.json(
     { ok: true, startsAt: result.startsAt.toISOString() },

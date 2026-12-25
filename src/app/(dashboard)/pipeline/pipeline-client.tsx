@@ -101,7 +101,7 @@ export function PipelineClient({ domainId, filters, board, members, role, timeZo
     })
   }
 
-  const filtered = Boolean(filters.q || filters.agent || filters.channel || filters.overdue)
+  const filtered = Boolean(filters.q || filters.agent || filters.channel || filters.overdue || filters.abroad)
   const select = 'h-9 rounded-lg border bg-card px-2.5 text-sm shadow-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20'
   const total = Object.values(counts).reduce((a, b) => a + (b ?? 0), 0)
 
@@ -302,7 +302,7 @@ export function PipelineClient({ domainId, filters, board, members, role, timeZo
                   className="font-medium text-primary hover:underline"
                   onClick={() => {
                     setSearch('')
-                    apply({ q: '', agent: null, channel: null, overdue: false })
+                    apply({ q: '', agent: null, channel: null, overdue: false, abroad: false })
                   }}
                 >
                   Clear filters

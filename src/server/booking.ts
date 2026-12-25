@@ -6,6 +6,7 @@ import { createSessionToken, hashToken } from '@/lib/session'
 import { createBookingAtomic, isBookingConflictError } from '@/lib/slots'
 import { getEnv } from '@/env'
 import { logger } from '@/lib/logger'
+import { visitWhen, visitWhenForTeam } from '@/lib/overseas'
 
 export type BookVisitInput = {
   domainId: string
@@ -17,6 +18,7 @@ export type BookVisitInput = {
   customerId?: string
   phone?: string | null
   visitorTimezone?: string | null
+  mode?: 'SITE' | 'VIDEO'
 }
 
 /**
@@ -40,6 +42,7 @@ export async function bookVisit(input: BookVisitInput) {
       name: input.name,
       phone: input.phone ?? null,
       visitorTimezone: input.visitorTimezone ?? null,
+      mode: input.mode,
       manageTokenHash: hashToken(manageToken),
     })
   } catch (error) {
@@ -58,26 +61,30 @@ export async function bookVisit(input: BookVisitInput) {
     startsAt: input.startsAt,
     endsAt,
     manageUrl,
+    location: booking.mode === 'VIDEO' ? (booking.meetingUrl ?? 'WhatsApp video call') : null,
   })
 
-  const tz = input.visitorTimezone ?? undefined
-  const tzLabel = tz ? ` (${tz})` : ''
-  const startLabel = input.startsAt.toLocaleString(undefined, { timeZone: tz }) + tzLabel
-  const endLabel = endsAt.toLocaleString(undefined, { timeZone: tz }) + tzLabel
+  const video = booking.mode === 'VIDEO'
+  const kind = video ? 'video call' : 'visit'
+  const howLine = video
+    ? booking.meetingUrl
+      ? `\nJoin the video call: ${booking.meetingUrl}`
+      : '\nWe will call you on WhatsApp video at this time.'
+    : ''
 
   try {
     if (domainConfig.notificationEmails.length) {
       await sendMail({
         to: domainConfig.notificationEmails,
-        subject: 'New booking confirmed',
-        text: `A new booking has been confirmed.\nCustomer: ${input.name || input.email || input.phone || 'Visitor'}\nDate: ${startLabel} - ${endLabel}\nManage: ${manageUrl}`,
+        subject: video ? 'New video call booked' : 'New booking confirmed',
+        text: `A new ${kind} has been booked.\nCustomer: ${input.name || input.email || input.phone || 'Visitor'}\nWhen: ${visitWhenForTeam(input.startsAt, domainConfig.timezone, input.visitorTimezone)}${video ? `\nType: video call${booking.meetingUrl ? ` (${booking.meetingUrl})` : ' on WhatsApp'}` : ''}\nManage: ${manageUrl}`,
       })
     }
     const visitorEmail = input.email ?? customer.email
     if (visitorEmail) await sendMail({
       to: visitorEmail,
-      subject: `Appointment confirmed - ${domainConfig.name}`,
-      text: `Hi ${input.name || ''},\n\nYour appointment with ${domainConfig.name} has been confirmed.\n\nDate: ${startLabel} - ${endLabel}\nManage your appointment: ${manageUrl}`,
+      subject: `${video ? 'Video call' : 'Appointment'} confirmed - ${domainConfig.name}`,
+      text: `Hi ${input.name || ''},\n\nYour ${kind} with ${domainConfig.name} has been confirmed.\n\nWhen: ${visitWhen(input.startsAt, domainConfig.timezone, input.visitorTimezone)}${howLine}\nManage your appointment: ${manageUrl}`,
       attachments: [{ filename: 'appointment.ics', content: ics, contentType: 'text/calendar' }],
     })
   } catch (error) {
