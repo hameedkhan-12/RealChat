@@ -4,15 +4,15 @@ import { requireDomainAccess } from '@/lib/auth'
 const DOMAIN_ID = '11111111-1111-4111-8111-111111111111'
 const ROOM_ID = '22222222-2222-4222-8222-222222222222'
 
-const mockUpdateMany = vi.fn()
+const mockClaim = vi.fn()
 const mockFindFirst = vi.fn()
 const mockFindUnique = vi.fn()
 const mockRateLimit = vi.fn().mockResolvedValue({ success: true })
 
 vi.mock('@/lib/prisma', () => ({
   client: {
+    $executeRaw: mockClaim,
     chatRoom: {
-      updateMany: mockUpdateMany,
       findUnique: mockFindUnique,
       findFirst: mockFindFirst,
     },
@@ -51,7 +51,7 @@ describe('two-agent concurrency', () => {
 
   it('only one agent can claim a room (atomic claim)', async () => {
     // Agent 1 succeeds
-    mockUpdateMany.mockResolvedValueOnce({ count: 1 })
+    mockClaim.mockResolvedValueOnce(1)
     vi.mocked(requireDomainAccess).mockResolvedValueOnce({
       user: { id: 'agent-1' },
       membership: { role: 'AGENT' },
@@ -61,7 +61,7 @@ describe('two-agent concurrency', () => {
     expect(res1.status).toBe(200)
 
     // Agent 2 loses - room already assigned to agent 1
-    mockUpdateMany.mockResolvedValueOnce({ count: 0 })
+    mockClaim.mockResolvedValueOnce(0)
     mockFindFirst.mockResolvedValueOnce({
       id: ROOM_ID,
       domainId: DOMAIN_ID,
@@ -80,22 +80,17 @@ describe('two-agent concurrency', () => {
   })
 
   it('atomic claim uses a conditional update over claimable, unassigned states', async () => {
-    mockUpdateMany.mockResolvedValue({ count: 1 })
+    mockClaim.mockResolvedValue(1)
     const { POST } = await import('@/app/api/agent/takeover/route')
     await POST(makeReq({ domainId: DOMAIN_ID, chatRoomId: ROOM_ID }))
-    expect(mockUpdateMany).toHaveBeenCalledWith({
-      where: {
-        id: ROOM_ID,
-        domainId: DOMAIN_ID,
-        status: { in: ['BOT', 'WAITING_AGENT'] },
-        assignedToUserId: null,
-      },
-      data: expect.objectContaining({ status: 'LIVE', assignedToUserId: 'agent-1' }),
-    })
+    const [sql, ...values] = mockClaim.mock.calls[0] as [TemplateStringsArray, ...unknown[]]
+    // Only an unassigned BOT or WAITING_AGENT room is claimed, in one conditional UPDATE.
+    expect(sql.join('?')).toMatch(/UPDATE "ChatRoom"[\s\S]*status = 'LIVE'[\s\S]*"assignedToUserId" IS NULL/)
+    expect(values).toEqual(['agent-1', ROOM_ID, DOMAIN_ID, ['BOT', 'WAITING_AGENT']])
   })
 
   it('rejects claiming a CLOSED room', async () => {
-    mockUpdateMany.mockResolvedValue({ count: 0 })
+    mockClaim.mockResolvedValue(0)
     mockFindFirst.mockResolvedValue({
       id: ROOM_ID,
       domainId: DOMAIN_ID,

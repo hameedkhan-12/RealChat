@@ -192,17 +192,18 @@ export async function requestHandoff(roomId: string, domainId: string) {
  *  Concurrent attempts: exactly one winner. A LIVE conversation owned by
  *  another agent is never silently overwritten. */
 export async function takeOverConversation(roomId: string, domainId: string, clerkUserId: string) {
-  const updated = await client.chatRoom.updateMany({
-    where: {
-      id: roomId,
-      domainId,
-      status: { in: CLAIMABLE_STATUSES },
-      assignedToUserId: null,
-    },
-    data: { status: 'LIVE', assignedToUserId: clerkUserId, lastActivityAt: new Date() },
-  })
+  // The time is read by the database after the row lock is granted, not in
+  // JS before the UPDATE waits on it: when an AI reply holds the lock and
+  // commits first, the takeover is then always stamped after that reply.
+  const count = await client.$executeRaw`
+    UPDATE "ChatRoom"
+    SET status = 'LIVE', "assignedToUserId" = ${clerkUserId}::uuid,
+        "lastActivityAt" = clock_timestamp(), "updatedAt" = clock_timestamp()
+    WHERE id = ${roomId}::uuid AND "domainId" = ${domainId}::uuid
+      AND status::text = ANY(${CLAIMABLE_STATUSES}::text[])
+      AND "assignedToUserId" IS NULL`
 
-  if (updated.count === 0) {
+  if (count === 0) {
     const fresh = await client.chatRoom.findFirst({
       where: { id: roomId, domainId },
       select: ROOM_SELECT,

@@ -2,13 +2,13 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const fakePusher = { trigger: vi.fn() }
 
-const mockUpdateMany = vi.fn()
+const mockClaim = vi.fn()
 const mockFindFirst = vi.fn()
 
 vi.mock('@/lib/prisma', () => ({
   client: {
+    $executeRaw: mockClaim,
     chatRoom: {
-      updateMany: mockUpdateMany,
       findFirst: mockFindFirst,
     },
   },
@@ -76,7 +76,7 @@ describe('realtime event publication', () => {
   })
 
   it('publishes room.updated to both channels after a committed takeover', async () => {
-    mockUpdateMany.mockResolvedValue({ count: 1 })
+    mockClaim.mockResolvedValue(1)
     const { takeOverConversation } = await import('@/server/conversation-ownership')
 
     const result = await takeOverConversation('room-1', 'domain-1', 'agent-1')
@@ -95,7 +95,7 @@ describe('realtime event publication', () => {
   })
 
   it('does not publish room.updated when the takeover loses the race', async () => {
-    mockUpdateMany.mockResolvedValue({ count: 0 })
+    mockClaim.mockResolvedValue(0)
     mockFindFirst.mockResolvedValue({
       id: 'room-1',
       domainId: 'domain-1',
