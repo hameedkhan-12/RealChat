@@ -13,6 +13,7 @@ import { runVisitMessages, type VisitRunResult } from '@/server/follow-ups/visit
 import { queueDailyDigests } from '@/server/follow-ups/digest'
 import { queueWeeklyReports } from '@/server/reports/weekly'
 import { runReactivation, type ReactivationRunResult } from '@/server/reactivation'
+import { runUnitMatching, type MatchRunResult } from '@/server/unit-matches'
 import { runMetaConversions, type MetaSendResult } from '@/server/meta-conversions'
 
 async function runCommunications(req: Request) {
@@ -46,12 +47,13 @@ async function communications() {
   const reactivation = await step<ReactivationRunResult | null>('old lead re-contact', () => runReactivation({ now }), null)
   const digests = await step('daily digest', () => queueDailyDigests({ now }), 0)
   const weeklyReports = await step('weekly report', () => queueWeeklyReports({ now }), 0)
+  const unitMatches = await step<MatchRunResult | null>('unit matches', () => runUnitMatching(now), null)
   const email = await step('email delivery worker', () => processPendingDeliveries({ channel: 'EMAIL', now }), empty)
   const whatsapp = await step('whatsapp delivery worker', () => processPendingDeliveries({ channel: 'WHATSAPP', now }), empty)
   const webhooks = await step<WebhookProcessResult>('webhook delivery worker', () => processWebhookDeliveries({ now }), empty)
   const meta = await step<MetaSendResult | null>('meta conversions', () => runMetaConversions({ now }), null)
 
-  return { ok: failedSteps.length === 0, failedSteps, remindersQueued, nurture, visits, reactivation, digests, weeklyReports, email, whatsapp, webhooks, meta }
+  return { ok: failedSteps.length === 0, failedSteps, remindersQueued, nurture, visits, reactivation, digests, weeklyReports, email, whatsapp, webhooks, meta, unitMatches }
 }
 
 // Vercel Cron issues GET; POST is kept for manual/automation callers.

@@ -16,8 +16,7 @@ import {
   Target,
   TrendingUp,
   Users,
-  type LucideIcon,
-} from 'lucide-react'
+  type LucideIcon, Sparkles } from 'lucide-react'
 
 export type NavItem = {
   label: string
@@ -51,6 +50,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Leads', href: '/leads', icon: Target, description: 'People who left their contact details, and their status.' },
       { label: 'Pipeline', href: '/pipeline', icon: KanbanSquare, description: 'Move leads through the stages of a sale.' },
       { label: 'Follow-ups', href: '/follow-ups', icon: ListChecks, description: 'Calls and messages your team has to make.' },
+      { label: 'Unit matches', href: '/matches', icon: Sparkles, description: 'Free units that fit buyers who are still looking. Send them with one click.' },
       { label: 'Appointments', href: '/appointments', icon: CalendarCheck, description: 'Site visits and meetings visitors have booked.' },
       { label: 'Old leads', href: '/reactivation', icon: RotateCcw, description: 'Re-contact old leads on WhatsApp and find out who is still looking.' },
     ],

@@ -44,6 +44,12 @@ const CUSTOMER_TEMPLATES = [
     use: 'After-visit message',
     body: 'Hi {{1}}, thank you for visiting {{2}}. Any questions about units or the payment plan? Reply here. If you could not make it, reply and we will find a new time.',
   },
+  {
+    name: WHATSAPP_TEMPLATES.UNIT_MATCH.name,
+    category: 'Marketing',
+    use: 'Unit matches',
+    body: 'Hi {{1}}, good news: {{2}} is now available at {{3}} and fits what you were looking for. Reply here for the payment plan or to book a visit. {{4}}',
+  },
 ] as const
 
 export type FollowUpOverview = FollowUpSettingsInput & {

@@ -191,6 +191,7 @@ enum LeadActivityType {
   UNIT_SOLD
   DUPLICATE_FOUND
   LEAD_MERGED
+  UNIT_MATCH_SENT
 }
 
 /**
@@ -216,6 +217,7 @@ enum CommunicationEventType {
   VISIT_FOLLOW_UP
   DAILY_DIGEST
   WEEKLY_REPORT
+  UNIT_MATCH
 }
 
 enum NurtureStatus {
@@ -457,6 +459,7 @@ model Domain {
   metaConversions         MetaConversionsConfig?
   metaDeliveries          MetaConversionDelivery[]
   campaignSpends          CampaignSpend[]
+  unitMatches             UnitMatch[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -915,6 +918,7 @@ model Lead {
   reactivationTargets     ReactivationTarget[]
   paymentPlans            PaymentPlan[]
   heldUnits               PropertyUnit[]          @relation("HeldUnits")
+  unitMatches             UnitMatch[]
   boughtUnits             PropertyUnit[]          @relation("BoughtUnits")
 
   @@index([domainId, status])
@@ -1497,13 +1501,13 @@ enum UnitStatus {
 /// the AI assistant offers only what is actually free. A hold past its
 /// `heldUntil` counts as available again without a job to release it.
 model PropertyUnit {
-  id            String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId      String     @db.Uuid
-  projectId     String     @db.Uuid
+  id            String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId      String           @db.Uuid
+  projectId     String           @db.Uuid
   /// The unit's own name, unique in the project: "B-704", "Plot 112".
   code          String
   /// Apartment, House, Plot, Shop, Office, Penthouse...
-  kind          String     @default("Apartment")
+  kind          String           @default("Apartment")
   bedrooms      Int?
   /// As buyers say it: "1,250 sq ft", "5 marla", "1 kanal".
   size          String?
@@ -1512,23 +1516,28 @@ model PropertyUnit {
   block         String?
   /// Whole currency units in the project's currency (PKR by default).
   price         BigInt
-  status        UnitStatus @default(AVAILABLE)
+  status        UnitStatus       @default(AVAILABLE)
   features      String?
   floorPlanUrl  String?
-  heldForLeadId String?    @db.Uuid
+  heldForLeadId String?          @db.Uuid
   heldUntil     DateTime?
-  soldToLeadId  String?    @db.Uuid
+  /// Set by a database trigger when the unit is added, comes back on sale or
+  /// gets cheaper; the matcher looks for waiting buyers once it is free, then clears it.
+  matchReason   UnitMatchReason?
+  soldToLeadId  String?          @db.Uuid
   soldAt        DateTime?
-  createdAt     DateTime   @default(now())
-  updatedAt     DateTime   @updatedAt
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
 
   domain  Domain            @relation(fields: [domainId], references: [id], onDelete: Cascade)
   project RealEstateProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
   heldFor Lead?             @relation("HeldUnits", fields: [heldForLeadId], references: [id], onDelete: SetNull)
   soldTo  Lead?             @relation("BoughtUnits", fields: [soldToLeadId], references: [id], onDelete: SetNull)
+  matches UnitMatch[]
 
   @@unique([projectId, code])
   @@index([domainId, status, price])
+  @@index([matchReason])
   @@index([projectId, status])
 }
 
@@ -1595,4 +1604,45 @@ model CampaignSpend {
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 
   @@unique([domainId, campaign])
+}
+
+enum UnitMatchReason {
+  NEW_UNIT
+  AVAILABLE_AGAIN
+  PRICE_DROP
+}
+
+enum UnitMatchStatus {
+  OPEN
+  SENT
+  DISMISSED
+}
+
+/**
+ * A free unit that fits a waiting buyer (project, budget, type). One row per
+ * unit and lead: the team sees it, then sends it to the buyer or dismisses it.
+ */
+model UnitMatch {
+  id        String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String                @db.Uuid
+  unitId    String                @db.Uuid
+  leadId    String                @db.Uuid
+  reason    UnitMatchReason
+  /// Whole currency units when the match was made.
+  price     BigInt
+  score     Int
+  status    UnitMatchStatus       @default(OPEN)
+  sentAt    DateTime?
+  sentVia   CommunicationChannel?
+  sentById  String?               @db.Uuid
+  createdAt DateTime              @default(now())
+  updatedAt DateTime              @updatedAt
+
+  domain Domain       @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  unit   PropertyUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  lead   Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([unitId, leadId])
+  @@index([domainId, status, createdAt])
+  @@index([leadId])
 }

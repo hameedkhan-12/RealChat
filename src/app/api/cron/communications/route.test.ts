@@ -16,6 +16,7 @@ vi.mock('@/server/follow-ups/nurture', () => ({ runLeadNurture: vi.fn().mockReso
 vi.mock('@/server/follow-ups/visits', () => ({ runVisitMessages: vi.fn().mockResolvedValue({ reminders24h: 0 }) }))
 vi.mock('@/server/reactivation', () => ({ runReactivation: vi.fn().mockResolvedValue({ campaigns: 0, sent: 0, skipped: 0, failed: 0 }) }))
 vi.mock('@/server/meta-conversions', () => ({ runMetaConversions: vi.fn().mockResolvedValue({ queued: 0, sent: 0, skipped: 0, failed: 0 }) }))
+vi.mock('@/server/unit-matches', () => ({ runUnitMatching: vi.fn().mockResolvedValue({ units: 0, matches: 0 }) }))
 vi.mock('@/server/follow-ups/digest', () => ({ queueDailyDigests: vi.fn().mockResolvedValue(0) }))
 vi.mock('@/server/reports/weekly', () => ({ queueWeeklyReports: vi.fn().mockResolvedValue(0) }))
 vi.mock('@/server/webhooks/deliver', () => ({ processWebhookDeliveries: vi.fn().mockResolvedValue({ claimed: 0 }) }))

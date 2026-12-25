@@ -128,3 +128,37 @@ export function buildDailyDigestEmail(ctx: {
     }),
   }
 }
+
+/**
+ * A unit that fits what the buyer asked for has become available. Carries the
+ * unit and the price, nothing about other buyers or internal notes.
+ */
+export function buildUnitMatchEmail(ctx: Base & { unit: string; project: string; price: string; size: string | null; reason: 'NEW_UNIT' | 'AVAILABLE_AGAIN' | 'PRICE_DROP' }) {
+  const news =
+    ctx.reason === 'PRICE_DROP'
+      ? `the price of ${ctx.unit} at ${ctx.project} has come down`
+      : ctx.reason === 'AVAILABLE_AGAIN'
+        ? `${ctx.unit} at ${ctx.project} is available again`
+        : `${ctx.unit} at ${ctx.project} is now available`
+  const rows: EmailRow[] = [
+    { label: 'Unit', value: ctx.unit },
+    { label: 'Project', value: ctx.project },
+    ...(ctx.size ? [{ label: 'Size', value: ctx.size }] : []),
+    { label: 'Price', value: ctx.price },
+  ]
+  return {
+    subject: `${ctx.reason === 'PRICE_DROP' ? 'New price' : 'Now available'}: ${ctx.unit} · ${ctx.companyName}`,
+    ...renderEmailLayout({
+      companyName: ctx.companyName,
+      heading: 'A unit that fits what you asked for',
+      intro: `${hi(ctx.customerName)} good news: ${news}, and it fits what you told us you were looking for. Units like this go quickly. Reply to this email for the payment plan or to book a visit.`,
+      rows,
+      footer: `Sent by ${ctx.companyName} because you enquired on our website or WhatsApp.`,
+    }),
+  }
+}
+
+/** `unit_available`: {{1}} name, {{2}} unit and project, {{3}} price, {{4}} company. */
+export function buildUnitMatchWhatsAppParameters(ctx: Base & { unit: string; project: string; price: string }): string[] {
+  return [ctx.customerName?.split(' ')[0] || 'there', `${ctx.unit} at ${ctx.project}`, ctx.price, ctx.companyName]
+}

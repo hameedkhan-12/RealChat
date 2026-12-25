@@ -125,6 +125,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   UNIT_SOLD: 'Unit sold',
   DUPLICATE_FOUND: 'Came back as a repeat buyer',
   LEAD_MERGED: 'Merged with a duplicate lead',
+  UNIT_MATCH_SENT: 'Sent a unit that fits',
 }
 
 const ACTIVITY_ICONS: Record<string, LucideIcon> = {
@@ -143,6 +144,7 @@ const ACTIVITY_ICONS: Record<string, LucideIcon> = {
   UNIT_SOLD: BadgeCheck,
   DUPLICATE_FOUND: Copy,
   LEAD_MERGED: Merge,
+  UNIT_MATCH_SENT: Home,
 }
 
 const stageName = (s: unknown) => (typeof s === 'string' ? (LEAD_STAGE_LABELS[s as keyof typeof LEAD_STAGE_LABELS] ?? s) : '')

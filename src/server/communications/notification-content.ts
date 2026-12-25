@@ -20,6 +20,8 @@ import {
   buildDailyDigestEmail,
   buildLeadNurtureEmail,
   buildLeadNurtureWhatsAppParameters,
+  buildUnitMatchEmail,
+  buildUnitMatchWhatsAppParameters,
   buildVisitFollowUpEmail,
   buildVisitFollowUpWhatsAppParameters,
   buildVisitReminderEmail,
@@ -29,6 +31,8 @@ import { buildDigestData } from '@/server/follow-ups/digest'
 import { buildWeeklyReportEmail } from './templates/weekly-report'
 import { weeklyReportFor } from '@/server/reports/weekly'
 import { formatVisitTime } from '@/server/follow-ups/time'
+import { unitTitle } from '@/lib/units'
+import { priceLabel } from '@/lib/unit-match'
 
 type DeliverySource = {
   domainId: string
@@ -129,6 +133,35 @@ export async function renderNotification(
     return delivery.channel === 'EMAIL'
       ? { channel: 'EMAIL', content: buildLeadNurtureEmail({ ...base, step: metadata.step ?? 1 }) }
       : whatsapp('LEAD_NURTURE', buildLeadNurtureWhatsAppParameters(base))
+  }
+  if (delivery.eventType === 'UNIT_MATCH') {
+    if (!lead || !metadata.unitMatchId) return null
+    const match = await client.unitMatch.findFirst({
+      where: { id: metadata.unitMatchId, domainId: delivery.domainId },
+      select: {
+        reason: true,
+        unit: {
+          select: {
+            code: true, kind: true, bedrooms: true, block: true, floor: true, size: true, price: true, status: true, heldUntil: true,
+            project: { select: { name: true, currency: true } },
+          },
+        },
+      },
+    })
+    // Sold or held since the team pressed send: say nothing rather than offer a unit that's gone.
+    const unit = match?.unit
+    const free = unit && (unit.status === 'AVAILABLE' || (unit.status === 'ON_HOLD' && unit.heldUntil && unit.heldUntil <= new Date()))
+    if (!match || !unit || !free) return null
+    const ctx = {
+      companyName: company.name,
+      customerName: lead.customer.name,
+      unit: unitTitle(unit),
+      project: unit.project.name,
+      price: priceLabel(Number(unit.price), unit.project.currency),
+    }
+    return delivery.channel === 'EMAIL'
+      ? { channel: 'EMAIL', content: buildUnitMatchEmail({ ...ctx, size: unit.size, reason: match.reason }) }
+      : whatsapp('UNIT_MATCH', buildUnitMatchWhatsAppParameters(ctx))
   }
   if (delivery.eventType === 'VISIT_REMINDER' || delivery.eventType === 'VISIT_FOLLOW_UP') {
     if (!metadata.bookingId) return null
