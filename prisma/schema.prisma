@@ -418,7 +418,7 @@ model Domain {
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
-  workspace               Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace               Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   members                 DomainMember[]
   channels                Channel[]
   contactIdentities       ContactIdentity[]
@@ -452,6 +452,9 @@ model Domain {
   reactivationTargets     ReactivationTarget[]
   paymentPlans            PaymentPlan[]
   propertyUnits           PropertyUnit[]
+  metaConversions         MetaConversionsConfig?
+  metaDeliveries          MetaConversionDelivery[]
+  campaignSpends          CampaignSpend[]
 
   @@index([publicKey])
   @@index([workspaceId])
@@ -1047,6 +1050,8 @@ model LeadConversionEvent {
   room    ChatRoom?          @relation(fields: [roomId], references: [id], onDelete: Cascade)
   project RealEstateProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
+  metaDelivery MetaConversionDelivery?
+
   @@index([domainId, eventType, occurredAt])
   @@index([domainId, leadId, occurredAt])
   @@index([domainId, projectId, eventType, occurredAt])
@@ -1509,4 +1514,69 @@ model PropertyUnit {
   @@unique([projectId, code])
   @@index([domainId, status, price])
   @@index([projectId, status])
+}
+
+/// Meta (Facebook) Conversions API settings for one website. When active,
+/// leads, booked visits, completed visits and sales are reported to the
+/// pixel/dataset so ads optimise for real buyers. The token never leaves the
+/// server: it is stored encrypted with the domain's secret box.
+model MetaConversionsConfig {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId              String    @unique @db.Uuid
+  pixelId               String
+  accessTokenCiphertext String
+  /// Events Manager "Test events" code; while set, events show only there.
+  testEventCode         String?
+  isActive              Boolean   @default(true)
+  lastSentAt            DateTime?
+  lastError             String?
+  lastErrorAt           DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+}
+
+enum MetaDeliveryStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+/// One conversion event's trip to Meta. Unique per event, so an event is
+/// reported at most once however often the sender runs.
+model MetaConversionDelivery {
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId          String             @db.Uuid
+  conversionEventId String             @unique @db.Uuid
+  eventName         String
+  status            MetaDeliveryStatus @default(PENDING)
+  attempts          Int                @default(0)
+  lastError         String?
+  sentAt            DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  domain          Domain              @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  conversionEvent LeadConversionEvent @relation(fields: [conversionEventId], references: [id], onDelete: Cascade)
+
+  @@index([status, updatedAt])
+  @@index([domainId, createdAt])
+}
+
+/// What the business spent on one ad campaign (whole rupees), entered by an
+/// owner, so the ads table can show cost per lead, per visit and per sale.
+model CampaignSpend {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String   @db.Uuid
+  campaign  String
+  amount    BigInt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@unique([domainId, campaign])
 }
