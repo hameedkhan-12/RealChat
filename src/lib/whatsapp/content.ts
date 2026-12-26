@@ -43,6 +43,11 @@ export type LocationRef = {
 
 export type ContactCard = { name: string; phones: string[] }
 
+/** Machine transcript of an inbound voice note or audio file. */
+export type VoiceTranscript =
+  | { status: 'done'; text: string; language?: string; provider: string; durationMs?: number }
+  | { status: 'failed'; reason: string; provider?: string }
+
 /** What a ChatMessage stores in `metadata.content` beside its plain text. */
 export type MessageContent = {
   kind: MessageKind
@@ -51,6 +56,8 @@ export type MessageContent = {
   media?: MediaRef
   location?: LocationRef
   contacts?: ContactCard[]
+  /** Audio only: what the buyer said, filled in after the message arrives. */
+  transcript?: VoiceTranscript
   /** Id of the tapped button or list row (inbound replies). */
   replyId?: string
   /** Provider id of the message this one quotes. */

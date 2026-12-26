@@ -10,14 +10,14 @@ import { client } from '@/lib/prisma'
 import { directDatabaseUrl } from '@/lib/database-url'
 import { TASKS } from '@/server/jobs/queue'
 import { processInboundEvent } from '@/server/communications/whatsapp/inbound-events'
-import { replyOnWhatsAppRooms } from '@/server/agent/whatsapp'
+import { afterInbound } from '@/server/communications/whatsapp/after-inbound'
 
 const taskList: TaskList = {
   [TASKS.whatsappInbound]: async (payload) => {
     const { eventId } = payload as { eventId?: unknown }
     if (typeof eventId !== 'string') throw new Error('whatsapp.inbound job without eventId')
     const result = await processInboundEvent(eventId)
-    if (result?.agentRoomIds.length) await replyOnWhatsAppRooms(result.agentRoomIds)
+    if (result) await afterInbound(result)
   },
 }
 

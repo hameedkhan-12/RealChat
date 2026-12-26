@@ -52,6 +52,14 @@ const schema = z.object({
   ANTHROPIC_API_KEY: optional,
   AI_AGENT_MODEL: z.string().trim().min(1).default('claude-opus-5-5'),
   AI_AGENT_EFFORT: z.enum(['low', 'medium', 'high']).default('medium'),
+  // Voice notes: WhatsApp audio is transcribed so the team and the agent can
+  // read it. Soniox is used when its key is set, else any OpenAI-compatible
+  // /audio/transcriptions endpoint. With neither, notes stay audio only.
+  SONIOX_API_KEY: optional,
+  SONIOX_MODEL: z.string().trim().min(1).max(32).default('stt-async-v6'),
+  TRANSCRIBE_API_KEY: optional,
+  TRANSCRIBE_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+  TRANSCRIBE_MODEL: z.string().trim().min(1).default('gpt-4o-transcribe'),
   WIDGET_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   // 32-byte key (base64/base64url or hex) used to encrypt the recoverable copy
   // of widget session tokens. Required in production.

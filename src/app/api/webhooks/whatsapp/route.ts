@@ -10,7 +10,7 @@ import {
   processInboundEvent,
   recordWhatsAppEvent,
 } from '@/server/communications/whatsapp/inbound-events'
-import { replyOnWhatsAppRooms } from '@/server/agent/whatsapp'
+import { afterInbound } from '@/server/communications/whatsapp/after-inbound'
 
 /** after() needs a request scope; outside one (scripts, tests) run detached. */
 function afterResponse(task: () => Promise<void>) {
@@ -71,9 +71,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, queued: true }, { headers: { 'Cache-Control': 'no-store' } })
     }
     const result = await processInboundEvent(eventId)
-    const { agentRoomIds = [], ...counts } = result ?? {}
-    // AI replies can take seconds; Meta gets its 200 first.
-    if (agentRoomIds.length) afterResponse(() => replyOnWhatsAppRooms(agentRoomIds))
+    const { agentRoomIds = [], voiceMessageIds = [], ...counts } = result ?? {}
+    // Transcripts and AI replies take seconds; Meta gets its 200 first.
+    if (agentRoomIds.length || voiceMessageIds.length) afterResponse(() => afterInbound({ agentRoomIds, voiceMessageIds }))
     return NextResponse.json({ ok: true, ...counts }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     // No payload data is logged: provider messages can contain personal data.
