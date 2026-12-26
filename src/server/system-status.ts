@@ -99,6 +99,7 @@ export async function getSystemStatus(now: Date = new Date()): Promise<SystemSta
     checks.push({ key, label, level: on ? 'ok' : level, detail: on ? 'Configured' : hint })
   configured('ai', 'AI sales agent', Boolean(getAgentProvider()), 'ANTHROPIC_API_KEY is not set; the agent stays off.')
   configured('email', 'Email (SMTP)', Boolean(env.SMTP_HOST && env.SMTP_FROM), 'SMTP is not set; no lead or handoff emails.')
+  configured('voice', 'Voice notes', Boolean(env.SONIOX_API_KEY || env.TRANSCRIBE_API_KEY), 'No SONIOX_API_KEY; WhatsApp voice notes stay audio only (optional).', 'ok')
   configured('whatsapp', 'WhatsApp webhook', Boolean(env.WHATSAPP_APP_SECRET && env.WHATSAPP_VERIFY_TOKEN), 'Not set; WhatsApp is off (optional).', 'ok')
   configured('alerts', 'Error alerts', alertRecipients(env).length > 0, 'No ALERT_EMAILS or PLATFORM_ADMIN_EMAILS; nobody is told about errors.')
   configured('appUrl', 'Public URL', env.NODE_ENV !== 'production' || env.NEXT_PUBLIC_APP_URL.startsWith('https://'), 'NEXT_PUBLIC_APP_URL must be https in production.', 'fail')

@@ -2,6 +2,7 @@
 
 import { FileText, MapPin, Reply, User } from 'lucide-react'
 import type { MessageContent } from '@/lib/whatsapp/content'
+import { isTranscribed, languageName } from '@/lib/voice-notes'
 
 type Props = {
   roomId: string
@@ -22,6 +23,37 @@ function mediaSrc(roomId: string, content: MessageContent): string | null {
 function caption(content: MessageContent, text: string) {
   // The plain-text rendering of captionless media is only a label.
   return text && !/^\[(Image|Video|Audio|Voice message|Document|Sticker)\]/.test(text) ? text : null
+}
+
+const TRANSCRIPT_FAILURES: Record<string, string> = {
+  NO_SPEECH: 'No speech was heard in this voice note.',
+  TOO_LONG: 'This recording is too long to transcribe.',
+}
+
+/** What the buyer said, under the player. Urdu reads right to left. */
+function VoiceTranscriptView({ content, fallback }: { content: MessageContent; fallback: string | null }) {
+  const transcript = content.transcript
+  if (isTranscribed(transcript)) {
+    const language = languageName(transcript.language)
+    return (
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[10px] uppercase tracking-wide opacity-60">
+          Transcript{language ? ` · ${language}` : ''} · may have errors
+        </span>
+        <p dir="auto" className="whitespace-pre-wrap break-words">
+          {transcript.text}
+        </p>
+      </div>
+    )
+  }
+  if (transcript?.status === 'failed') {
+    return (
+      <span className="text-xs italic opacity-70">
+        {TRANSCRIPT_FAILURES[transcript.reason] ?? "Couldn't transcribe this voice note. Play it to listen."}
+      </span>
+    )
+  }
+  return fallback ? <span>{fallback}</span> : null
 }
 
 /**
@@ -75,7 +107,8 @@ export function MessageContentView({ roomId, text, content, quotedText }: Props)
         <div className="flex flex-col gap-1">
           {quote}
           <span className="text-xs opacity-70">{content.media?.voice ? 'Voice message' : 'Audio'}</span>
-          {src ? <audio src={src} controls preload="none" className="max-w-full" /> : <span>{text}</span>}
+          {src ? <audio src={src} controls preload="none" className="max-w-full" /> : null}
+          <VoiceTranscriptView content={content} fallback={src ? null : text} />
         </div>
       )
     case 'document':

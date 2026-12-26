@@ -10,6 +10,7 @@ import { isAgentActive } from '@/server/agent/run'
 import { confirmOptOut, handleReactivationReply } from '@/server/reactivation'
 import { enqueueDelivery } from '../delivery-store'
 import { applyTemplateWebhook, type TemplateWebhookChange } from './templates'
+import { needsTranscript } from '@/lib/voice-notes'
 import { parseInboundMessage, withReaction, type InboundWhatsAppMessage } from '@/lib/whatsapp/content'
 
 /** Minimal official Cloud API webhook shape (only fields we consume). */
@@ -53,6 +54,8 @@ export type WebhookResult = {
   skipped: number
   /** Rooms the AI agent owns that got new messages; the caller runs the agent. */
   agentRoomIds: string[]
+  /** Voice notes to transcribe; the caller does it before the agent runs. */
+  voiceMessageIds: string[]
 }
 
 const STATUS_MAP: Record<string, 'SENT' | 'DELIVERED' | 'READ' | 'FAILED'> = {
@@ -289,6 +292,7 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
     templateUpdates: 0,
     skipped: 0,
     agentRoomIds: [],
+    voiceMessageIds: [],
   }
   if (payload.object !== 'whatsapp_business_account') return result
 
@@ -411,6 +415,7 @@ export async function processWhatsAppWebhook(payload: WhatsAppWebhookPayload): P
         })
         await publishMessageCreated(roomId, messageId, config.domainId)
         result.inboundMessages += 1
+        if (needsTranscript(content)) result.voiceMessageIds.push(messageId)
 
         if (reactivation.matched && reactivation.optedOut) {
           await confirmOptOut(config.domainId, roomId).catch((error) =>
